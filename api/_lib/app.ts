@@ -1,0 +1,3191 @@
+import express from 'express';
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import {
+  generateDeterministicTaxpayer,
+  generateDeterministicPinVerification,
+} from './kraMockData';
+import {
+  ADMIN_EMAIL,
+  isAdminEmail,
+  PRICE_PER_CHECK_KES,
+  MIN_PAYSTACK_CHECKS,
+  MIN_PAYSTACK_AMOUNT_KES,
+  FREE_CHECKS_ALLOWANCE,
+  SITE_LICENSE_PRICE_KES,
+  API_KEY_ANNUAL_PRICE_KES,
+  BULK_PRICING_TIERS,
+  MAX_SAVED_PINS_IN_POCKET,
+  getBulkTierById,
+  UserRecord,
+  DeveloperApiKeyRecord,
+  upsertLoginUser,
+  ensureGuestUser,
+  hydrateUserFromSession,
+  getUserCreditsSummary,
+  consumeCheckCredit,
+  createPendingTransaction,
+  getTransaction,
+  markTransactionVerified,
+  markTransactionFailed,
+  getUserTransactions,
+  getAdminOverviewData,
+  getUserPinPocket,
+  savePinToUserPocket,
+  removePinFromUserPocket,
+  mergeUserPinPocket,
+  getUserActivityLogs,
+  addUserActivityLog,
+  mergeUserActivityLogs,
+  ensureStoreHydrated,
+  flushPersistence,
+  recordCustomerActivity,
+  SystemEventRecord,
+  findDeveloperApiKeyBySecret,
+  recordDeveloperApiKeyUsage,
+  getUserDeveloperApiKeys,
+  getAllDeveloperApiKeys,
+  regenerateDeveloperApiKey,
+  revokeDeveloperApiKey,
+  recordAdminNotification,
+  subscribeAdminNotifications,
+  getAdminNotifications,
+  markAdminNotificationsRead,
+  deleteAdminNotification,
+  deleteSystemEventById,
+  deleteUserActivityLog,
+  clearAdminLogs,
+  upsertPushSubscription,
+  removePushSubscriptionByEndpoint,
+  isCloudPersistenceConfigured,
+  getDatabaseBackendInfo,
+  getDatabaseSyncStatus,
+  testDatabasePersistenceRoundtrip,
+} from './store';
+import {
+  getOrCreateVapidKeys,
+  notifyAdminsViaWebPush,
+  sendWebPushToSubscriptions,
+} from './push';
+import {
+  createSessionToken,
+  verifySessionToken,
+  createOAuthStateToken,
+  verifyOAuthStateToken,
+  generatePkcePair,
+  extractSessionFromRequest,
+  extractDeveloperApiKeyFromRequest,
+  getConfiguredDeveloperKeys,
+  setSessionCookie,
+  clearSessionCookie,
+} from './auth';
+
+dotenv.config();
+
+// Deliver every real-time Admin event (logins, KRA checks, payments) via Web Push to installed iOS/Android/PC Admin devices
+subscribeAdminNotifications((notif) => {
+  void notifyAdminsViaWebPush(notif);
+});
+
+const app = express();
+app.set('trust proxy', 1);
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Saved fallback KRA gateway credentials (Vercel / server env vars ALWAYS take priority)
+const DEFAULT_KEYS = {
+  ID_KEY: 'coj6mZALLuwJXAHNcZ3nXKxCdymRndlMoQoxX7YmAJWDnZ5w',
+  ID_SECRET: 'cCjQ6zoDwQBjRMdQ1A3ZHq79HvCjDkULMsq40U3PfAUdHgEQfISAMIZqZTZPGodZ',
+  PIN_KEY: 'lCogU8wvW7EcjFdCTWt6xZGtLCZIpyi50fAIBIjUUZ9rwfBj',
+  PIN_SECRET: 'gvXDXZJRKmNqWqrte4NrQAaG0ibxogvhoRTsHMv8CHrqShKbjKoWvz0VkxJ3nlwt',
+  DOMAIN: 'krachecker.mwashcyber.co.ke',
+  APP_URL: 'http://localhost:3000',
+};
+
+function normalizeKraOrigin(rawUrl: string, fallback = 'https://api.kra.go.ke'): string {
+  const cleaned = cleanEnvValue(rawUrl);
+  if (!cleaned) return fallback;
+  const withProto = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    return new URL(withProto).origin;
+  } catch {
+    return withProto.replace(/\/+$/, '');
+  }
+}
+
+function getKraApiBaseUrl(): string {
+  return normalizeKraOrigin(process.env.KRA_API_BASE_URL || 'https://api.kra.go.ke', 'https://api.kra.go.ke');
+}
+
+function isOwnerDeploymentHost(_req?: express.Request): boolean {
+  if (cleanEnvValue(process.env.REQUIRE_CUSTOM_KRA_KEYS).toLowerCase() === 'true') {
+    return false;
+  }
+  // Work seamlessly on any URL/domain the app is installed in unless REQUIRE_CUSTOM_KRA_KEYS=true is explicitly set
+  return true;
+}
+
+function getKraCredentials(
+  kind: 'id' | 'pin',
+  req?: express.Request
+): { key: string; secret: string; isCustomEnv: boolean } {
+  const allowOwnerFallback = isOwnerDeploymentHost(req);
+
+  if (kind === 'pin') {
+    const envKey = cleanEnvValue(process.env.KRA_PIN_CONSUMER_KEY);
+    const envSecret = cleanEnvValue(process.env.KRA_PIN_CONSUMER_SECRET);
+    if (envKey && envSecret) {
+      return { key: envKey, secret: envSecret, isCustomEnv: true };
+    }
+    if (!allowOwnerFallback) {
+      return { key: '', secret: '', isCustomEnv: false };
+    }
+    return {
+      key: DEFAULT_KEYS.PIN_KEY,
+      secret: DEFAULT_KEYS.PIN_SECRET,
+      isCustomEnv: false,
+    };
+  }
+  const envKey = cleanEnvValue(process.env.KRA_ID_CONSUMER_KEY);
+  const envSecret = cleanEnvValue(process.env.KRA_ID_CONSUMER_SECRET);
+  if (envKey && envSecret) {
+    return { key: envKey, secret: envSecret, isCustomEnv: true };
+  }
+  if (!allowOwnerFallback) {
+    return { key: '', secret: '', isCustomEnv: false };
+  }
+  return {
+    key: DEFAULT_KEYS.ID_KEY,
+    secret: DEFAULT_KEYS.ID_SECRET,
+    isCustomEnv: false,
+  };
+}
+
+function cleanEnvValue(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .replace(/[\r\n\t\s]+/g, '')
+    .trim();
+}
+
+function normalizeDomain(raw?: string | null): string {
+  return cleanEnvValue(raw)
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+}
+
+function getLoginConfig() {
+  // Prefer complete matched credential triplets first so LOGIN_* and AUTH0_* never cross-pair
+  const loginTriplet = {
+    domain: normalizeDomain(process.env.LOGIN_DOMAIN || process.env.LOGIN_ISSUER_BASE_URL),
+    clientId: cleanEnvValue(process.env.LOGIN_CLIENT_ID),
+    clientSecret: cleanEnvValue(process.env.LOGIN_CLIENT_SECRET),
+  };
+
+  const auth0Triplet = {
+    domain: normalizeDomain(process.env.AUTH0_DOMAIN || process.env.AUTH0_ISSUER_BASE_URL),
+    clientId: cleanEnvValue(process.env.AUTH0_CLIENT_ID),
+    clientSecret: cleanEnvValue(process.env.AUTH0_CLIENT_SECRET),
+  };
+
+  let domain = '';
+  let clientId = '';
+  let clientSecret = '';
+
+  if (loginTriplet.domain && loginTriplet.clientId.length >= 24 && loginTriplet.clientSecret) {
+    domain = loginTriplet.domain;
+    clientId = loginTriplet.clientId;
+    clientSecret = loginTriplet.clientSecret;
+  } else if (auth0Triplet.domain && auth0Triplet.clientId.length >= 24 && auth0Triplet.clientSecret) {
+    domain = auth0Triplet.domain;
+    clientId = auth0Triplet.clientId;
+    clientSecret = auth0Triplet.clientSecret;
+  } else {
+    const domainCandidates = [
+      loginTriplet.domain,
+      auth0Triplet.domain,
+      normalizeDomain(process.env.VITE_LOGIN_DOMAIN),
+      normalizeDomain(process.env.VITE_AUTH0_DOMAIN),
+      normalizeDomain(process.env.NEXT_PUBLIC_LOGIN_DOMAIN),
+      normalizeDomain(process.env.NEXT_PUBLIC_AUTH0_DOMAIN),
+    ].filter(Boolean);
+
+    const clientIdCandidates = [
+      loginTriplet.clientId,
+      auth0Triplet.clientId,
+      cleanEnvValue(process.env.VITE_LOGIN_CLIENT_ID),
+      cleanEnvValue(process.env.VITE_AUTH0_CLIENT_ID),
+      cleanEnvValue(process.env.NEXT_PUBLIC_LOGIN_CLIENT_ID),
+      cleanEnvValue(process.env.NEXT_PUBLIC_AUTH0_CLIENT_ID),
+    ].filter(Boolean);
+
+    const clientSecretCandidates = [
+      loginTriplet.clientSecret,
+      auth0Triplet.clientSecret,
+    ].filter(Boolean);
+
+    domain = domainCandidates[0] || '';
+    clientId = clientIdCandidates.find((id) => id.length >= 24) || clientIdCandidates[0] || '';
+    clientSecret = clientSecretCandidates[0] || '';
+  }
+
+  const missing: string[] = [];
+  if (!domain) missing.push('LOGIN_DOMAIN');
+  if (!clientId) missing.push('LOGIN_CLIENT_ID');
+  if (!clientSecret) missing.push('LOGIN_CLIENT_SECRET');
+  return {
+    domain,
+    clientId,
+    clientSecret,
+    missing,
+    configured: Boolean(domain && clientId && clientSecret),
+  };
+}
+
+function getPaystackConfig() {
+  const secretKey = cleanEnvValue(process.env.PAYSTACK_SECRET_KEY);
+  const publicKey = cleanEnvValue(
+    process.env.PAYSTACK_PUBLIC_KEY ||
+      process.env.VITE_PAYSTACK_PUBLIC_KEY ||
+      process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY
+  );
+  return {
+    secretKey,
+    publicKey,
+    configured: Boolean(secretKey),
+  };
+}
+
+function normalizeHostDomain(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .toLowerCase();
+}
+
+function getAppDomain(req?: express.Request): string {
+  const configured = normalizeHostDomain(process.env.APP_DOMAIN || '');
+  if (configured) return configured;
+  if (req) {
+    const reqHost = ((req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0] || req.headers.host || '')
+      .split(':')[0]
+      .trim()
+      .toLowerCase();
+    if (reqHost) return reqHost;
+  }
+  return DEFAULT_KEYS.DOMAIN;
+}
+
+export { ADMIN_EMAIL };
+
+function resolveBaseOrigin(req: express.Request, candidateOrigin?: unknown): string {
+  const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim();
+  const reqHost = forwardedHost || req.headers.host || '';
+  const reqHostNoPort = reqHost.split(':')[0].toLowerCase();
+  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+  const proto = protoHeader || (reqHostNoPort === 'localhost' || reqHostNoPort === '127.0.0.1' ? 'http' : 'https');
+
+  const originCandidate =
+    (typeof candidateOrigin === 'string' && candidateOrigin.startsWith('http') && candidateOrigin) ||
+    (typeof req.headers.origin === 'string' && req.headers.origin.startsWith('http') && req.headers.origin) ||
+    '';
+
+  // Work seamlessly on ANY deployed URL (Vercel, custom domain, clone, or localhost)
+  if (originCandidate) {
+    try {
+      const parsed = new URL(originCandidate);
+      const host = parsed.hostname.toLowerCase();
+      const isHttps = parsed.protocol === 'https:';
+      const isLocal = host === 'localhost' || host === '127.0.0.1';
+      const matchesRequestHost = Boolean(reqHostNoPort && host === reqHostNoPort);
+
+      if (isHttps || isLocal || matchesRequestHost) {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through to request host
+    }
+  }
+
+  if (reqHost) {
+    return `${proto}://${reqHost}`;
+  }
+
+  const configuredAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configuredAppUrl) {
+    return configuredAppUrl;
+  }
+
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
+  }
+
+  return DEFAULT_KEYS.APP_URL;
+}
+
+function issueUserSessionToken(user: UserRecord): string {
+  return createSessionToken({
+    sub: user.sub,
+    email: user.email,
+    name: user.name,
+    picture: user.picture,
+    isGuest: Boolean(user.isGuest),
+    freeChecksRemaining: user.freeChecksRemaining,
+    paidChecksRemaining: user.paidChecksRemaining,
+    totalChecksUsed: user.totalChecksUsed,
+    creditedRefs: user.creditedRefs,
+    updatedAt: user.updatedAt,
+  });
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function decodeJwtPayload(jwt: string): Record<string, any> | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length < 2) return null;
+    const padded = parts[1] + '='.repeat((4 - (parts[1].length % 4)) % 4);
+    const json = Buffer.from(padded.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+// Memory token cache for KRA OAuth
+const tokenCache: Record<string, { token: string; expiresAt: number }> = {};
+
+async function fetchTokenForPair(
+  baseUrl: string,
+  key: string,
+  secret: string,
+  forceRefresh = false
+): Promise<{ token: string | null; error?: string; status?: number }> {
+  const cacheKey = `${baseUrl}:${key}:${secret}`;
+  const now = Date.now();
+
+  if (forceRefresh) {
+    delete tokenCache[cacheKey];
+  }
+
+  if (tokenCache[cacheKey] && tokenCache[cacheKey].expiresAt > now + 60000) {
+    return { token: tokenCache[cacheKey].token };
+  }
+
+  try {
+    const cleanOrigin = normalizeKraOrigin(baseUrl, 'https://api.kra.go.ke');
+    const authHeader = `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`;
+    const tokenUrl = `${cleanOrigin}/v1/token/generate?grant_type=client_credentials`;
+
+    const response = await fetch(tokenUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: authHeader,
+        Accept: 'application/json',
+        'User-Agent': 'KRA-PIN-Checker/1.4',
+      },
+      signal: AbortSignal.timeout(5500),
+    });
+
+    const rawText = await response.text();
+    let data: any = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { raw: rawText.slice(0, 200) };
+    }
+
+    if (!response.ok) {
+      const detail =
+        data.error_description ||
+        data.errorMessage ||
+        data.ErrorMessage ||
+        data.error ||
+        data.message ||
+        data.raw ||
+        `HTTP ${response.status}`;
+      console.warn(`[KRA Token] Failed (${response.status}): ${detail}`);
+      return {
+        token: null,
+        status: response.status,
+        error: `KRA OAuth rejected credentials (HTTP ${response.status}): ${detail}`,
+      };
+    }
+
+    if (data && data.access_token) {
+      const expiresIn = parseInt(data.expires_in, 10) || 3599;
+      tokenCache[cacheKey] = {
+        token: data.access_token,
+        expiresAt: now + expiresIn * 1000,
+      };
+      return { token: data.access_token };
+    }
+
+    return {
+      token: null,
+      error: 'KRA OAuth response did not include an access_token.',
+    };
+  } catch (err: any) {
+    console.warn('[KRA Token Error]', err.message);
+    return {
+      token: null,
+      error: `Unable to reach KRA OAuth server: ${err.message || 'Network timeout'}`,
+    };
+  }
+}
+
+async function getKraAccessToken(
+  kind: 'id' | 'pin',
+  forceRefresh = false,
+  useDefaultFallbackOnly = false,
+  req?: express.Request
+): Promise<{
+  token: string | null;
+  error?: string;
+  code?: string;
+  status?: number;
+  usedDefaultFallback?: boolean;
+  baseUrl?: string;
+}> {
+  const creds = getKraCredentials(kind, req);
+  const allowOwnerFallback = isOwnerDeploymentHost(req);
+  const baseUrl = getKraApiBaseUrl();
+
+  const fallbackKey = kind === 'pin' ? DEFAULT_KEYS.PIN_KEY : DEFAULT_KEYS.ID_KEY;
+  const fallbackSecret = kind === 'pin' ? DEFAULT_KEYS.PIN_SECRET : DEFAULT_KEYS.ID_SECRET;
+
+  if (useDefaultFallbackOnly) {
+    if (!allowOwnerFallback) {
+      return {
+        token: null,
+        code: 'KRA_KEYS_REQUIRED',
+        error:
+          'KRA GavaConnect consumer keys are not configured for this deployment. Add KRA_ID_CONSUMER_KEY/SECRET and KRA_PIN_CONSUMER_KEY/SECRET in your server Environment Variables and redeploy.',
+      };
+    }
+    const fallback = await fetchTokenForPair(baseUrl, fallbackKey, fallbackSecret, forceRefresh);
+    return { ...fallback, usedDefaultFallback: true };
+  }
+
+  if (!creds.key || !creds.secret) {
+    const envPrefix = kind === 'pin' ? 'KRA_PIN_CONSUMER_KEY / KRA_PIN_CONSUMER_SECRET' : 'KRA_ID_CONSUMER_KEY / KRA_ID_CONSUMER_SECRET';
+    return {
+      token: null,
+      code: 'KRA_KEYS_REQUIRED',
+      error: `KRA GavaConnect keys (${envPrefix}) are required for this installation. Add your own keys in Server Environment Variables and redeploy.`,
+    };
+  }
+
+  const primary = await fetchTokenForPair(baseUrl, creds.key, creds.secret, forceRefresh);
+  if (primary.token || !creds.isCustomEnv) {
+    return { ...primary, usedDefaultFallback: !creds.isCustomEnv };
+  }
+
+  // Fallback to saved gateway credentials ONLY on the owner deployment host
+  if (allowOwnerFallback && (fallbackKey !== creds.key || fallbackSecret !== creds.secret)) {
+    const fallback = await fetchTokenForPair(baseUrl, fallbackKey, fallbackSecret, forceRefresh);
+    if (fallback.token) return { ...fallback, usedDefaultFallback: true };
+  }
+
+  return primary;
+}
+
+function parseSimpleCookie(req: express.Request, name: string): string {
+  const raw = req.headers.cookie;
+  if (!raw) return '';
+  for (const part of raw.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) {
+      return decodeURIComponent(rest.join('=') || '');
+    }
+  }
+  return '';
+}
+
+function extractClientIp(req: express.Request): string {
+  const fwd = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim();
+  const realIp = (req.headers['x-real-ip'] as string | undefined)?.trim();
+  return fwd || realIp || req.ip || req.socket?.remoteAddress || '';
+}
+
+function simplifyUserAgent(uaRaw: string): { summary: string; deviceType: 'mobile' | 'desktop' } {
+  const ua = uaRaw || '';
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua)
+    ? 'iOS'
+    : /Windows/i.test(ua)
+    ? 'Windows'
+    : /Mac OS X/i.test(ua)
+    ? 'macOS'
+    : /Linux/i.test(ua)
+    ? 'Linux'
+    : 'Browser';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua)
+    ? 'Safari'
+    : 'Web';
+  return {
+    summary: `${os} · ${browser}`,
+    deviceType: isMobile ? 'mobile' : 'desktop',
+  };
+}
+
+function resolveVisitorId(req: express.Request): string {
+  const headerVid = cleanEnvValue(req.headers['x-visitor-id'] as string | undefined);
+  if (headerVid && headerVid.length >= 6) return headerVid.slice(0, 80);
+
+  const bodyVid = typeof req.body?.visitorId === 'string' ? cleanEnvValue(req.body.visitorId) : '';
+  if (bodyVid && bodyVid.length >= 6) return bodyVid.slice(0, 80);
+
+  const cookieVid = cleanEnvValue(parseSimpleCookie(req, 'kra_vid'));
+  if (cookieVid && cookieVid.length >= 6) return cookieVid.slice(0, 80);
+
+  const ip = extractClientIp(req) || 'unknown';
+  const ua = (req.headers['user-agent'] as string | undefined) || '';
+  const digest = crypto.createHash('sha256').update(`${ip}|${ua}`).digest('hex').slice(0, 12);
+  return `fp:${digest}`;
+}
+
+function trackCustomerFromRequest(
+  req: express.Request,
+  opts: {
+    user?: Pick<UserRecord, 'sub' | 'email' | 'name' | 'isGuest'> | null;
+    action: SystemEventRecord['action'];
+    input?: string;
+    status?: string;
+    detail?: string;
+    path?: string;
+    referrer?: string;
+    standalone?: boolean;
+    incrementVisit?: boolean;
+    incrementAttempt?: boolean;
+    incrementCompleted?: boolean;
+  }
+) {
+  const visitorId = resolveVisitorId(req);
+  const ip = extractClientIp(req);
+  const uaRaw = (req.headers['user-agent'] as string | undefined) || '';
+  const ua = simplifyUserAgent(uaRaw);
+  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host || '';
+
+  return recordCustomerActivity({
+    visitorId,
+    user: opts.user,
+    ip,
+    userAgent: ua.summary,
+    deviceType: opts.standalone ? 'pwa' : ua.deviceType,
+    domain: host,
+    referrer: opts.referrer || (req.headers.referer as string | undefined),
+    path: opts.path || req.path,
+    action: opts.action,
+    input: opts.input,
+    status: opts.status,
+    detail: opts.detail,
+    incrementVisit: opts.incrementVisit,
+    incrementAttempt: opts.incrementAttempt,
+    incrementCompleted: opts.incrementCompleted,
+  });
+}
+
+const requestApiKeyMap = new WeakMap<express.Request, { id: string; label: string; email: string; isEnvKey: boolean }>();
+
+function extractRawBearerOrApiKey(req: express.Request): string {
+  const headerKey = (req.headers['x-api-key'] as string | undefined)?.trim();
+  if (headerKey) return headerKey;
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    if (token && !token.includes('.')) return token;
+  }
+  return '';
+}
+
+function requireAuthenticatedUser(
+  req: express.Request,
+  res: express.Response,
+  attemptedInput?: string
+): UserRecord | null {
+  // 1. Check owner-configured env developer keys
+  const envDevApiKey = extractDeveloperApiKeyFromRequest(req);
+  if (envDevApiKey) {
+    const now = new Date().toISOString();
+    requestApiKeyMap.set(req, {
+      id: 'env-key',
+      label: 'System API Key',
+      email: ADMIN_EMAIL,
+      isEnvKey: true,
+    });
+    return hydrateUserFromSession({
+      sub: 'api:developer',
+      email: ADMIN_EMAIL,
+      name: 'External API Key',
+      isGuest: false,
+      freeChecksRemaining: 999999,
+      paidChecksRemaining: 0,
+      totalChecksUsed: 0,
+      updatedAt: now,
+      iat: Date.now(),
+      exp: Date.now() + 86400000,
+    });
+  }
+
+  // 2. Check Paystack-purchased annual Developer API Keys (KSh 1,000 / year)
+  const rawKey = extractRawBearerOrApiKey(req);
+  if (rawKey) {
+    const matched = findDeveloperApiKeyBySecret(rawKey);
+    if (matched) {
+      if (matched.revoked) {
+        res.status(401).json({
+          error: 'API_KEY_REVOKED',
+          message: 'This KRA Developer API Key has been revoked. Generate a new key in the API Keys portal.',
+        });
+        return null;
+      }
+      if (matched.expired) {
+        res.status(402).json({
+          error: 'API_KEY_EXPIRED',
+          message: `This annual Developer API Key expired on ${new Date(matched.record.expiresAt).toLocaleDateString()}. Renew for KSh ${API_KEY_ANNUAL_PRICE_KES}/year via Paystack.`,
+        });
+        return null;
+      }
+
+      recordDeveloperApiKeyUsage(matched.record.id);
+      requestApiKeyMap.set(req, {
+        id: matched.record.id,
+        label: matched.record.label,
+        email: matched.record.email,
+        isEnvKey: false,
+      });
+
+      const now = new Date().toISOString();
+      return hydrateUserFromSession({
+        sub: matched.record.userSub || `apikey:${matched.record.email}`,
+        email: matched.record.email,
+        name: `API Key (${matched.record.label})`,
+        isGuest: false,
+        freeChecksRemaining: 999999,
+        paidChecksRemaining: 0,
+        totalChecksUsed: 0,
+        updatedAt: now,
+        iat: Date.now(),
+        exp: Date.now() + 86400000,
+      });
+    }
+
+    if (rawKey.startsWith('kra_live_')) {
+      res.status(401).json({
+        error: 'INVALID_API_KEY',
+        message: 'Invalid Developer API Key. Verify your X-API-Key header or purchase an annual key for KSh 1,000/yr.',
+      });
+      return null;
+    }
+  }
+
+  const session = extractSessionFromRequest(req);
+  if (!session) {
+    trackCustomerFromRequest(req, {
+      action: 'auth_prompt',
+      input: attemptedInput,
+      status: 'AUTH_REQUIRED',
+      detail: `Prompted to sign in / pay before ${req.path}`,
+      incrementAttempt: Boolean(attemptedInput),
+    });
+    res.status(401).json({
+      error: 'AUTH_REQUIRED',
+      message: `Please login (10 free checks) or top up from KSh ${MIN_PAYSTACK_AMOUNT_KES} for ${MIN_PAYSTACK_CHECKS} checks via Paystack.`,
+    });
+    return null;
+  }
+
+  return hydrateUserFromSession(session);
+}
+
+function requireCheckCredits(
+  user: UserRecord,
+  res: express.Response,
+  req?: express.Request,
+  attemptedInput?: string
+): UserRecord | null {
+  if (req && requestApiKeyMap.has(req)) {
+    return user;
+  }
+  if (!user.isGuest && isAdminEmail(user.email)) {
+    return user;
+  }
+
+  const summary = getUserCreditsSummary(user);
+  if (summary.totalRemaining < 1) {
+    if (req) {
+      trackCustomerFromRequest(req, {
+        user,
+        action: 'payment_prompt',
+        input: attemptedInput,
+        status: 'PAYMENT_REQUIRED',
+        detail: 'Check balance exhausted — Paystack top-up prompted',
+        incrementAttempt: Boolean(attemptedInput),
+      });
+    }
+    res.status(402).json({
+      error: 'PAYMENT_REQUIRED',
+      message: user.isGuest
+        ? `Your paid check pass is used up. Top up from KSh ${MIN_PAYSTACK_AMOUNT_KES} (${MIN_PAYSTACK_CHECKS} checks) via Paystack.`
+        : `All ${FREE_CHECKS_ALLOWANCE} free checks are used. Purchase checks from KSh ${MIN_PAYSTACK_AMOUNT_KES} (${MIN_PAYSTACK_CHECKS} checks at KSh ${PRICE_PER_CHECK_KES}/check) via Paystack.`,
+      credits: summary,
+    });
+    return null;
+  }
+
+  return user;
+}
+
+// Health check endpoint
+app.get('/api/health', (_req, res) => {
+  const dbBackend = getDatabaseBackendInfo();
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    service: 'KRA PIN Checker Gateway',
+    domain: getAppDomain(_req),
+    runtime: process.env.VERCEL ? 'vercel-serverless' : 'node',
+    persistence: dbBackend.kind,
+    permanentStorage: dbBackend.permanent,
+    version: '1.4.0',
+  });
+});
+
+// Public configuration status (never exposes secrets; setup diagnostics gated to admin)
+app.get('/api/auth/config', async (req, res) => {
+  await ensureStoreHydrated();
+  const loginCfg = getLoginConfig();
+  const paystack = getPaystackConfig();
+  const kraId = getKraCredentials('id', req);
+  const kraPin = getKraCredentials('pin', req);
+  const baseOrigin = resolveBaseOrigin(req, req.query.origin);
+  const session = extractSessionFromRequest(req);
+  const isAdmin = isAdminEmail(session?.email);
+  const dbBackend = getDatabaseBackendInfo();
+
+  const adsenseClientId =
+    cleanEnvValue(process.env.ADSENSE_CLIENT_ID || process.env.VITE_ADSENSE_CLIENT_ID) ||
+    'ca-pub-4696915371021515';
+
+  res.json({
+    loginConfigured: loginCfg.configured,
+    loginDomain: isAdmin ? loginCfg.domain || null : null,
+    paystackConfigured: paystack.configured,
+    paystackPublicKey: paystack.publicKey || null,
+    adsenseClientId,
+    callbackUrl: `${baseOrigin}/auth/callback`,
+    paymentCallbackUrl: `${baseOrigin}/payment/callback`,
+    githubRepoUrl: (process.env.GITHUB_TEMPLATE_REPO || '').trim() || null,
+    setupStatus: isAdmin
+      ? {
+          loginDomain: Boolean(loginCfg.domain),
+          loginClientId: Boolean(loginCfg.clientId),
+          loginClientSecret: Boolean(loginCfg.clientSecret),
+          paystackSecretKey: Boolean(paystack.secretKey),
+          paystackPublicKey: Boolean(paystack.publicKey),
+          kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
+          developerApiKeys: getConfiguredDeveloperKeys().length > 0 || getAllDeveloperApiKeys().length > 0,
+          cloudPersistence: isCloudPersistenceConfigured(),
+          databaseBackend: dbBackend,
+          databaseSyncStatus: getDatabaseSyncStatus(),
+        }
+      : undefined,
+    pricing: {
+      freeAllowance: FREE_CHECKS_ALLOWANCE,
+      pricePerCheckKes: PRICE_PER_CHECK_KES,
+      minChecks: MIN_PAYSTACK_CHECKS,
+      minAmountKes: MIN_PAYSTACK_AMOUNT_KES,
+      siteLicensePriceKes: SITE_LICENSE_PRICE_KES,
+      apiKeyAnnualPriceKes: API_KEY_ANNUAL_PRICE_KES,
+      currency: 'KES',
+      bulkTiers: BULK_PRICING_TIERS,
+    },
+  });
+});
+
+// Construct OAuth Authorization URL for Login
+app.get('/api/auth/url', (req, res) => {
+  const loginCfg = getLoginConfig();
+  const baseOrigin = resolveBaseOrigin(req, req.query.origin);
+  const redirectUri = `${baseOrigin}/auth/callback`;
+
+  if (!loginCfg.configured) {
+    return res.status(503).json({
+      error: 'LOGIN_NOT_CONFIGURED',
+      message: `Login service environment variables are not configured on this server yet (missing: ${loginCfg.missing.join(', ')}).`,
+      missing: loginCfg.missing,
+      redirectUri,
+    });
+  }
+
+  const { codeVerifier, codeChallenge } = generatePkcePair();
+  const state = createOAuthStateToken(redirectUri, codeVerifier);
+
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: loginCfg.clientId,
+    redirect_uri: redirectUri,
+    scope: 'openid profile email',
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+  });
+
+  if (req.query.prompt === 'login') {
+    params.set('prompt', 'login');
+  }
+
+  const url = `https://${loginCfg.domain}/authorize?${params.toString()}`;
+  return res.json({ url, redirectUri });
+});
+
+function renderBridgeCallbackHtml(options: {
+  title: string;
+  subtitle: string;
+  isError?: boolean;
+  payload: Record<string, any>;
+  fallbackRedirectUrl: string;
+}) {
+  const safePayloadJson = JSON.stringify(options.payload)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+  const safeRedirectJson = JSON.stringify(options.fallbackRedirectUrl).replace(/</g, '\\u003c');
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(options.title)} — KRA PIN Checker</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+      .card { max-width: 380px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; text-align: center; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
+      .badge { width: 48px; height: 48px; border-radius: 12px; background: ${options.isError ? '#7f1d1d' : '#065f46'}; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; margin-bottom: 12px; }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { font-size: 13px; color: #cbd5e1; margin: 0 0 16px; line-height: 1.5; }
+      a.btn { display: inline-block; padding: 11px 18px; border-radius: 10px; background: #F6821F; color: #fff; text-decoration: none; font-weight: 700; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">${options.isError ? '!' : '✓'}</div>
+      <h1>${escapeHtml(options.title)}</h1>
+      <p>${escapeHtml(options.subtitle)}</p>
+      <a class="btn" href="${escapeHtml(options.fallbackRedirectUrl)}">Return to KRA PIN Checker</a>
+    </div>
+    <script>
+      (function() {
+        var data = ${safePayloadJson};
+        var redirectUrl = ${safeRedirectJson};
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(data, '*');
+            setTimeout(function() { window.close(); }, 180);
+            return;
+          }
+        } catch (e) {}
+        window.location.replace(redirectUrl);
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
+async function exchangeAuthCodeForTokens(opts: {
+  domain: string;
+  clientId: string;
+  clientSecret: string;
+  code: string;
+  redirectUri: string;
+  codeVerifier?: string;
+}): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+  const tokenUrl = `https://${opts.domain}/oauth/token`;
+  const baseHeaders = {
+    Accept: 'application/json',
+    'User-Agent': 'KRA-PIN-Checker/1.4',
+  };
+
+  const makeForm = (optsForm: { includeClientId: boolean; includeSecret: boolean }) => {
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code: opts.code,
+      redirect_uri: opts.redirectUri,
+    });
+    if (optsForm.includeClientId) {
+      form.set('client_id', opts.clientId);
+    }
+    if (optsForm.includeSecret && opts.clientSecret) {
+      form.set('client_secret', opts.clientSecret);
+    }
+    if (opts.codeVerifier) {
+      form.set('code_verifier', opts.codeVerifier);
+    }
+    return form.toString();
+  };
+
+  type Attempt = {
+    label: string;
+    headers: Record<string, string>;
+    body: string;
+  };
+
+  const attempts: Attempt[] = [
+    {
+      label: 'client_secret_post',
+      headers: { ...baseHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: makeForm({ includeClientId: true, includeSecret: true }),
+    },
+    {
+      label: 'client_secret_basic',
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${Buffer.from(`${opts.clientId}:${opts.clientSecret}`).toString('base64')}`,
+      },
+      body: makeForm({ includeClientId: false, includeSecret: false }),
+    },
+  ];
+
+  if (opts.codeVerifier) {
+    attempts.push({
+      label: 'pkce_public',
+      headers: { ...baseHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: makeForm({ includeClientId: true, includeSecret: false }),
+    });
+  }
+
+  attempts.push({
+    label: 'json_post',
+    headers: { ...baseHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'authorization_code',
+      client_id: opts.clientId,
+      client_secret: opts.clientSecret,
+      code: opts.code,
+      redirect_uri: opts.redirectUri,
+      ...(opts.codeVerifier ? { code_verifier: opts.codeVerifier } : {}),
+    }),
+  });
+
+  let primaryJsonError: string | null = null;
+  let lastError = 'Failed to exchange authorization code.';
+
+  for (const attempt of attempts) {
+    try {
+      const tokenRes = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: attempt.headers,
+        body: attempt.body,
+        signal: AbortSignal.timeout(15000),
+      });
+
+      const rawText = await tokenRes.text().catch(() => '');
+      let tokenData: any = {};
+      if (rawText) {
+        try {
+          tokenData = JSON.parse(rawText);
+        } catch {
+          tokenData = {};
+        }
+      }
+
+      if (tokenRes.ok && (tokenData.access_token || tokenData.id_token)) {
+        return { ok: true, data: tokenData };
+      }
+
+      const rawSnippet = rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 140) : '';
+      const jsonErr = tokenData.error_description || tokenData.error || '';
+      const detail =
+        jsonErr ||
+        rawSnippet ||
+        `Auth0 token endpoint returned HTTP ${tokenRes.status}`;
+
+      if (jsonErr && !primaryJsonError) {
+        primaryJsonError = `${jsonErr} (HTTP ${tokenRes.status})`;
+      }
+      lastError = detail;
+      console.warn(`[OAuth Token Attempt: ${attempt.label}] HTTP ${tokenRes.status}: ${detail}`);
+
+      // Do not consume/burn retry attempts if Auth0 explicitly rejected the authorization code itself
+      if (tokenData.error === 'invalid_grant') {
+        break;
+      }
+    } catch (err: any) {
+      lastError = err?.message || 'Network error contacting Auth0 token endpoint.';
+      console.warn(`[OAuth Token Attempt: ${attempt.label}] Error:`, lastError);
+    }
+  }
+
+  return { ok: false, error: primaryJsonError || lastError };
+}
+
+// OAuth Callback (Supports BOTH Popup/WebView postMessage AND top-level redirect)
+const handleAuthCallback: express.RequestHandler = async (req, res) => {
+  const { code, state, error, error_description } = req.query as Record<string, string | undefined>;
+
+  const respondAuthError = (message: string) => {
+    const html = renderBridgeCallbackHtml({
+      title: 'Login Could Not Complete',
+      subtitle: message,
+      isError: true,
+      payload: { type: 'KRA_AUTH_ERROR', error: message },
+      fallbackRedirectUrl: `/?auth_error=${encodeURIComponent(message)}`,
+    });
+    return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+  };
+
+  if (error) {
+    return respondAuthError(error_description || error || 'Login was cancelled.');
+  }
+
+  if (!code || !state) {
+    return respondAuthError('Missing authorization code or state parameter.');
+  }
+
+  const verifiedState = verifyOAuthStateToken(state);
+  if (!verifiedState) {
+    return respondAuthError('Invalid or expired login state. Please try logging in again.');
+  }
+
+  const loginCfg = getLoginConfig();
+  if (!loginCfg.configured) {
+    return respondAuthError('Login service is not configured on the server.');
+  }
+
+  try {
+    const exchange = await exchangeAuthCodeForTokens({
+      domain: loginCfg.domain,
+      clientId: loginCfg.clientId,
+      clientSecret: loginCfg.clientSecret,
+      code,
+      redirectUri: verifiedState.redirectUri,
+      codeVerifier: verifiedState.codeVerifier,
+    });
+
+    if (exchange.ok === false) {
+      return respondAuthError(exchange.error);
+    }
+
+    const tokenData = exchange.data;
+    let profile: Record<string, any> | null = null;
+
+    if (tokenData.access_token) {
+      try {
+        const userInfoRes = await fetch(`https://${loginCfg.domain}/userinfo`, {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (userInfoRes.ok) {
+          profile = (await userInfoRes.json()) as Record<string, any>;
+        }
+      } catch {
+        // Fallback to id_token payload
+      }
+    }
+
+    if (!profile && tokenData.id_token) {
+      profile = decodeJwtPayload(tokenData.id_token);
+    }
+
+    if (!profile || !profile.sub) {
+      return respondAuthError('Could not retrieve user profile from login provider.');
+    }
+
+    await ensureStoreHydrated(true);
+
+    const email = profile.email || `${profile.sub.replace(/[^a-zA-Z0-9]/g, '_')}@user.local`;
+    const user = upsertLoginUser({
+      sub: profile.sub,
+      email,
+      name: profile.name || profile.nickname || email.split('@')[0],
+      picture: profile.picture,
+    });
+
+    const sessionToken = issueUserSessionToken(user);
+    setSessionCookie(res, sessionToken, req);
+    trackCustomerFromRequest(req, {
+      user,
+      action: 'login',
+      status: 'SUCCESS',
+      detail: `Signed in as ${user.email}`,
+    });
+    recordAdminNotification({
+      type: 'login',
+      title: 'User Signed In',
+      message: `${user.name} (${user.email}) logged in`,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorSub: user.sub,
+      status: 'SUCCESS',
+    });
+    await flushPersistence();
+
+    const safeUser = {
+      sub: user.sub,
+      email: user.email,
+      name: user.name,
+      picture: user.picture,
+      isGuest: Boolean(user.isGuest),
+      isAdmin: isAdminEmail(user.email),
+    };
+
+    const html = renderBridgeCallbackHtml({
+      title: 'Login Successful',
+      subtitle: 'Your account has been verified. Returning you to KRA PIN Checker...',
+      payload: {
+        type: 'KRA_AUTH_SUCCESS',
+        token: sessionToken,
+        user: safeUser,
+        credits: getUserCreditsSummary(user),
+      },
+      fallbackRedirectUrl: `/?auth_status=success#auth_token=${encodeURIComponent(sessionToken)}`,
+    });
+
+    return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+  } catch (err: any) {
+    console.error('[Login Callback Error]', err);
+    return respondAuthError(err.message || 'Unexpected error during login.');
+  }
+};
+
+app.get(['/auth/callback', '/auth/callback/'], handleAuthCallback);
+
+// Record every customer/visitor opening or interacting with the app (not only logged-in users)
+app.post('/api/analytics/visit', async (req, res) => {
+  await ensureStoreHydrated();
+  const session = extractSessionFromRequest(req);
+  const user = session ? hydrateUserFromSession(session) : null;
+  const { visitorId: clientVid, path: visitPath, referrer, standalone, action, detail } = req.body || {};
+
+  const vid =
+    (typeof clientVid === 'string' && clientVid.trim().length >= 6 && clientVid.trim().slice(0, 80)) ||
+    resolveVisitorId(req);
+
+  res.cookie('kra_vid', vid, {
+    httpOnly: false,
+    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+    sameSite: 'lax',
+    maxAge: 365 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+
+  const record = recordCustomerActivity({
+    visitorId: vid,
+    user,
+    ip: extractClientIp(req),
+    userAgent: simplifyUserAgent((req.headers['user-agent'] as string | undefined) || '').summary,
+    deviceType: standalone
+      ? 'pwa'
+      : simplifyUserAgent((req.headers['user-agent'] as string | undefined) || '').deviceType,
+    domain: (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host || '',
+    referrer: typeof referrer === 'string' ? referrer.slice(0, 200) : (req.headers.referer as string | undefined),
+    path: typeof visitPath === 'string' ? visitPath.slice(0, 100) : '/',
+    action: action || 'visit',
+    detail: typeof detail === 'string' ? detail.slice(0, 140) : 'Opened KRA PIN Checker',
+    incrementVisit: action !== 'heartbeat',
+  });
+
+  await flushPersistence();
+  return res.json({ ok: true, visitorId: record.visitorId });
+});
+
+// Current session (Logged-in user OR Paid Check Guest Pass)
+app.get('/api/auth/me', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const session = extractSessionFromRequest(req);
+  if (!session) {
+    trackCustomerFromRequest(req, {
+      action: 'visit',
+      detail: 'Visited app (not logged in)',
+      incrementVisit: false,
+    });
+    await flushPersistence();
+    return res.json({ authenticated: false, user: null, credits: null, transactions: [] });
+  }
+
+  const user = hydrateUserFromSession(session);
+  const refreshedToken = issueUserSessionToken(user);
+  setSessionCookie(res, refreshedToken, req);
+  trackCustomerFromRequest(req, {
+    user,
+    action: 'visit',
+    detail: 'Session active',
+    incrementVisit: false,
+  });
+  await flushPersistence();
+
+  return res.json({
+    authenticated: true,
+    _sessionToken: refreshedToken,
+    user: {
+      sub: user.sub,
+      email: user.email,
+      name: user.name,
+      picture: user.picture,
+      isGuest: Boolean(user.isGuest),
+      isAdmin: isAdminEmail(user.email),
+    },
+    credits: getUserCreditsSummary(user),
+    transactions: getUserTransactions(user.sub),
+  });
+});
+
+// Admin Overview (Strictly restricted to ADMIN_EMAIL: martin.mbuco@gmail.com)
+app.get('/api/admin/overview', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Administrator access is restricted.',
+    });
+  }
+
+  const loginCfg = getLoginConfig();
+  const paystack = getPaystackConfig();
+  const kraId = getKraCredentials('id', req);
+  const kraPin = getKraCredentials('pin', req);
+  const dbBackend = getDatabaseBackendInfo();
+
+  return res.json({
+    adminEmail: ADMIN_EMAIL,
+    domain: getAppDomain(),
+    runtime: process.env.VERCEL ? 'vercel-serverless' : 'node',
+    setupStatus: {
+      loginDomain: Boolean(loginCfg.domain),
+      loginClientId: Boolean(loginCfg.clientId),
+      loginClientSecret: Boolean(loginCfg.clientSecret),
+      paystackSecretKey: Boolean(paystack.secretKey),
+      paystackPublicKey: Boolean(paystack.publicKey),
+      kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
+      developerApiKeys: getConfiguredDeveloperKeys().length > 0 || getAllDeveloperApiKeys().length > 0,
+      cloudPersistence: isCloudPersistenceConfigured(),
+      databaseBackend: dbBackend,
+      databaseSyncStatus: getDatabaseSyncStatus(),
+    },
+    overview: getAdminOverviewData(),
+  });
+});
+
+// Live Database Save & Read-Back Diagnostic Test (Admin Only)
+app.post('/api/admin/db-test', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Administrator access is restricted.',
+    });
+  }
+
+  const result = await testDatabasePersistenceRoundtrip();
+  return res.json({
+    ...result,
+    syncStatus: getDatabaseSyncStatus(),
+  });
+});
+
+// ==================================================
+// Real-Time Admin Notifications (SSE + Polling) & Admin Log Deletion
+// ==================================================
+
+function resolveAdminFromSseOrRequest(req: express.Request): UserRecord | null {
+  const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const session = (queryToken ? verifySessionToken(queryToken) : null) || extractSessionFromRequest(req);
+  if (!session || !isAdminEmail(session.email)) {
+    return null;
+  }
+  return hydrateUserFromSession(session);
+}
+
+app.get('/api/admin/notifications/stream', async (req, res) => {
+  await ensureStoreHydrated();
+  const adminUser = resolveAdminFromSseOrRequest(req);
+  if (!adminUser) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access required.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const initial = getAdminNotifications();
+  res.write(
+    `event: snapshot\ndata: ${JSON.stringify({
+      notifications: initial.notifications.slice(0, 20),
+      unreadCount: initial.unreadCount,
+    })}\n\n`
+  );
+
+  const unsubscribe = subscribeAdminNotifications((notif) => {
+    try {
+      res.write(`event: notification\ndata: ${JSON.stringify(notif)}\n\n`);
+    } catch {
+      // Ignore closed stream
+    }
+  });
+
+  const keepalive = setInterval(() => {
+    try {
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch {
+      clearInterval(keepalive);
+    }
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(keepalive);
+    unsubscribe();
+  });
+});
+
+app.get('/api/admin/notifications', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+  return res.json(getAdminNotifications(since));
+});
+
+app.post('/api/admin/notifications/read', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : undefined;
+  const result = markAdminNotificationsRead(ids);
+  await flushPersistence();
+  return res.json(result);
+});
+
+app.delete('/api/admin/notifications/:id', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  deleteAdminNotification(req.params.id);
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+// ==================================================
+// Installed Device Web Push Notifications (iOS / Android / PC)
+// ==================================================
+
+app.get('/api/notifications/vapid-public-key', async (_req, res) => {
+  await ensureStoreHydrated();
+  const keys = getOrCreateVapidKeys();
+  await flushPersistence();
+  return res.json({ publicKey: keys.publicKey });
+});
+
+app.post('/api/notifications/subscribe', async (req, res) => {
+  await ensureStoreHydrated();
+  const session = extractSessionFromRequest(req);
+  const { subscription, platform = 'pc', installed = false } = req.body || {};
+
+  if (
+    !subscription ||
+    typeof subscription.endpoint !== 'string' ||
+    !subscription.keys?.p256dh ||
+    !subscription.keys?.auth
+  ) {
+    return res.status(400).json({
+      error: 'INVALID_SUBSCRIPTION',
+      message: 'Valid PushSubscription object with endpoint and keys is required.',
+    });
+  }
+
+  const normalizedPlatform: 'ios' | 'android' | 'pc' =
+    platform === 'ios' || platform === 'android' ? platform : 'pc';
+
+  const saved = upsertPushSubscription({
+    subscription: {
+      endpoint: subscription.endpoint,
+      expirationTime: subscription.expirationTime ?? null,
+      keys: {
+        p256dh: String(subscription.keys.p256dh),
+        auth: String(subscription.keys.auth),
+      },
+    },
+    userSub: session?.sub,
+    email: session?.email,
+    isAdmin: session ? isAdminEmail(session.email) : false,
+    platform: normalizedPlatform,
+    installed: Boolean(installed),
+  });
+
+  await flushPersistence();
+  return res.json({
+    ok: true,
+    id: saved.id,
+    platform: saved.platform,
+    installed: saved.installed,
+    isAdmin: saved.isAdmin,
+  });
+});
+
+app.post('/api/notifications/unsubscribe', async (req, res) => {
+  await ensureStoreHydrated();
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
+  if (endpoint) {
+    removePushSubscriptionByEndpoint(endpoint);
+    await flushPersistence();
+  }
+  return res.json({ ok: true });
+});
+
+app.post('/api/notifications/test', async (req, res) => {
+  await ensureStoreHydrated();
+  const session = extractSessionFromRequest(req);
+  const { subscription } = req.body || {};
+  if (!subscription || typeof subscription.endpoint !== 'string' || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+    return res.status(400).json({
+      error: 'INVALID_SUBSCRIPTION',
+      message: 'Active push subscription is required to send a test push.',
+    });
+  }
+
+  const result = await sendWebPushToSubscriptions(
+    [
+      {
+        id: 'test-self',
+        endpoint: subscription.endpoint,
+        subscription,
+        userSub: session?.sub,
+        email: session?.email,
+        isAdmin: session ? isAdminEmail(session.email) : false,
+        platform: 'pc',
+        installed: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    {
+      title: 'KRA PIN Checker Alerts Active',
+      body: 'You will receive instant verification notifications on this device.',
+      tag: `test-${Date.now()}`,
+      url: session && isAdminEmail(session.email) ? '/?notif_view=admin-activity' : '/?notif_view=result',
+    }
+  );
+
+  return res.json({ ok: result.sent > 0, ...result });
+});
+
+app.delete('/api/admin/logs/event/:id', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  deleteSystemEventById(req.params.id);
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+app.delete('/api/admin/logs/activity/:sub/:id', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  deleteUserActivityLog(decodeURIComponent(req.params.sub), decodeURIComponent(req.params.id));
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+app.post('/api/admin/logs/clear', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const scope = req.body?.scope;
+  if (!['events', 'userLogs', 'visitors', 'all'].includes(scope)) {
+    return res.status(400).json({ error: 'INVALID_SCOPE', message: 'Invalid log clear scope.' });
+  }
+
+  clearAdminLogs(scope);
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+app.delete('/api/admin/api-keys/:id', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const ok = revokeDeveloperApiKey(req.params.id, { sub: user.sub, email: user.email, isAdmin: true });
+  await flushPersistence();
+  return res.json({ ok });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  await ensureStoreHydrated();
+  const session = extractSessionFromRequest(req);
+  if (session) {
+    const user = hydrateUserFromSession(session);
+    trackCustomerFromRequest(req, {
+      user,
+      action: 'logout',
+      status: 'LOGGED_OUT',
+      detail: `Signed out (${user.email}) — audit logs preserved permanently`,
+    });
+    await flushPersistence();
+  }
+  clearSessionCookie(res, req);
+  res.json({ ok: true });
+});
+
+// Shared Paystack Verification helper
+async function verifyPaystackReference(reference: string, sessionUserSub?: string) {
+  await ensureStoreHydrated();
+  const paystack = getPaystackConfig();
+  if (!paystack.configured) {
+    throw new Error('PAYSTACK_NOT_CONFIGURED');
+  }
+
+  const verifyRes = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${paystack.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+    }
+  );
+
+  const json: any = await verifyRes.json().catch(() => ({}));
+  if (!verifyRes.ok || !json.status || !json.data) {
+    throw new Error(json.message || 'Unable to verify Paystack transaction.');
+  }
+
+  const txData = json.data;
+  if (txData.status !== 'success') {
+    markTransactionFailed(reference, txData.status);
+    return {
+      paid: false,
+      paystackStatus: txData.status,
+      gatewayResponse: txData.gateway_response || `Payment status: ${txData.status}`,
+    };
+  }
+
+  const existingTx = getTransaction(reference);
+  const metadata = txData.metadata || {};
+  const purchaseType: 'checks' | 'bulk_tier' | 'site_license' | 'api_key' =
+    existingTx?.purchaseType || metadata.purchaseType || 'checks';
+
+  const bulkTierId = existingTx?.bulkTierId || metadata.bulkTierId;
+  const bulkTier = purchaseType === 'bulk_tier' ? getBulkTierById(bulkTierId) : null;
+
+  const checksCount =
+    purchaseType === 'site_license' || purchaseType === 'api_key'
+      ? 0
+      : bulkTier
+      ? bulkTier.checksGranted
+      : Math.max(
+          MIN_PAYSTACK_CHECKS,
+          existingTx?.checksCount || Number(metadata.checksCount || MIN_PAYSTACK_CHECKS)
+        );
+
+  const expectedAmountKes =
+    existingTx?.amountKes ||
+    (purchaseType === 'site_license'
+      ? SITE_LICENSE_PRICE_KES
+      : purchaseType === 'api_key'
+      ? API_KEY_ANNUAL_PRICE_KES
+      : bulkTier
+      ? bulkTier.amountKes
+      : Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES));
+
+  if (txData.currency && txData.currency !== 'KES') {
+    throw new Error(`Invalid currency ${txData.currency}. Expected KES.`);
+  }
+
+  if (Number(txData.amount) < expectedAmountKes * 100) {
+    throw new Error('Paid amount is less than the required KES total.');
+  }
+
+  const resolvedUserSub = existingTx?.userSub || metadata.userSub || sessionUserSub;
+
+  if (typeof metadata.userSnapshot === 'string' && metadata.userSnapshot) {
+    const snapSession = verifySessionToken(metadata.userSnapshot);
+    if (snapSession) {
+      hydrateUserFromSession(snapSession);
+    }
+  }
+
+  const result = markTransactionVerified(reference, {
+    userSub: resolvedUserSub,
+    email: txData.customer?.email || existingTx?.email,
+    purchaseType,
+    bulkTierId: bulkTier?.id || bulkTierId,
+    amountKes: Number(txData.amount) / 100,
+    checksCount,
+    targetDomain: existingTx?.targetDomain || metadata.targetDomain,
+    apiKeyLabel: existingTx?.apiKeyLabel || metadata.apiKeyLabel,
+    paystackStatus: txData.status,
+    channel: txData.channel,
+  });
+
+  let issuedToken: string | undefined;
+  if (result.user) {
+    issuedToken = issueUserSessionToken(result.user);
+  }
+
+  return {
+    paid: true,
+    alreadyProcessed: result.alreadyProcessed,
+    transaction: result.transaction,
+    user: result.user,
+    credits: result.user ? getUserCreditsSummary(result.user) : null,
+    license: result.license,
+    apiKeyRecord: result.apiKeyRecord,
+    sessionToken: issuedToken,
+    guestToken: result.user?.isGuest ? issuedToken : undefined,
+  };
+}
+
+// Initialize Paystack checkout for Check Credits OR Bulk Processing Tiers
+app.post('/api/payments/paystack/initialize', async (req, res) => {
+  await ensureStoreHydrated();
+  const paystack = getPaystackConfig();
+  if (!paystack.configured) {
+    return res.status(503).json({
+      error: 'PAYSTACK_NOT_CONFIGURED',
+      message:
+        'Paystack secret key (PAYSTACK_SECRET_KEY) is not configured in server environment variables.',
+    });
+  }
+
+  const session = extractSessionFromRequest(req);
+  let user = session ? hydrateUserFromSession(session) : null;
+
+  const defaultGuestEmail = (process.env.DEFAULT_GUEST_EMAIL || 'mwashcyber@gmail.com').trim();
+  const rawGuestEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  const guestEmail = rawGuestEmail || defaultGuestEmail;
+  if (!user) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail)) {
+      return res.status(400).json({
+        error: 'EMAIL_REQUIRED',
+        message: 'Enter a valid email address for your Paystack receipt.',
+      });
+    }
+    const guestSub = `guest:${crypto.randomBytes(8).toString('hex')}`;
+    user = ensureGuestUser(guestSub, guestEmail);
+  }
+
+  const requestedTier = getBulkTierById(req.body?.bulkTierId);
+  let purchaseType: 'checks' | 'bulk_tier' = 'checks';
+  let checksCount = MIN_PAYSTACK_CHECKS;
+  let amountKes = MIN_PAYSTACK_AMOUNT_KES;
+  let productLabel = '';
+
+  if (requestedTier) {
+    purchaseType = 'bulk_tier';
+    checksCount = requestedTier.checksGranted;
+    amountKes = requestedTier.amountKes;
+    productLabel = `KRA PIN Checker Bulk (${requestedTier.label})`;
+  } else {
+    const rawRequested = req.body?.checksCount;
+    const requestedChecks =
+      rawRequested === undefined || rawRequested === null || rawRequested === ''
+        ? MIN_PAYSTACK_CHECKS
+        : parseInt(String(rawRequested), 10);
+
+    if (!Number.isFinite(requestedChecks) || requestedChecks < MIN_PAYSTACK_CHECKS) {
+      return res.status(400).json({
+        error: 'MINIMUM_PAYMENT_REQUIRED',
+        message: `Minimum payment is KSh ${MIN_PAYSTACK_AMOUNT_KES} for ${MIN_PAYSTACK_CHECKS} checks (KSh ${PRICE_PER_CHECK_KES}/check).`,
+      });
+    }
+
+    checksCount = Math.min(1000, requestedChecks);
+    amountKes = Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES);
+    productLabel = `KRA PIN Checker — ${checksCount} Check(s)`;
+  }
+
+  const amountSubunits = amountKes * 100;
+  const baseOrigin = resolveBaseOrigin(req, req.body?.origin);
+  const callbackUrl = `${baseOrigin}/payment/callback`;
+  const reference = `KPC-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+  try {
+    const initRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystack.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: user.email,
+        amount: amountSubunits,
+        currency: 'KES',
+        reference,
+        callback_url: callbackUrl,
+        metadata: {
+          purchaseType,
+          bulkTierId: requestedTier?.id,
+          userSub: user.sub,
+          userName: user.name,
+          isGuest: Boolean(user.isGuest),
+          checksCount,
+          userSnapshot: issueUserSessionToken(user),
+          product: productLabel,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const initJson: any = await initRes.json().catch(() => ({}));
+    if (!initRes.ok || !initJson.status || !initJson.data?.authorization_url) {
+      return res.status(502).json({
+        error: 'PAYSTACK_INIT_FAILED',
+        message: initJson.message || 'Failed to initialize Paystack checkout.',
+      });
+    }
+
+    createPendingTransaction({
+      reference,
+      userSub: user.sub,
+      email: user.email,
+      purchaseType,
+      bulkTierId: requestedTier?.id,
+      checksCount,
+      amountKes,
+    });
+
+    trackCustomerFromRequest(req, {
+      user,
+      action: 'payment',
+      input: reference,
+      status: 'PENDING',
+      detail: `Started Paystack checkout (KSh ${amountKes} · ${checksCount} checks)`,
+    });
+
+    await flushPersistence();
+
+    return res.json({
+      authorization_url: initJson.data.authorization_url,
+      access_code: initJson.data.access_code,
+      reference,
+      amountKes,
+      checksCount,
+      purchaseType,
+      bulkTierId: requestedTier?.id,
+      isGuest: Boolean(user.isGuest),
+    });
+  } catch (err: any) {
+    console.error('[Paystack Init Error]', err);
+    return res.status(500).json({
+      error: 'PAYSTACK_ERROR',
+      message: err.message || 'Error communicating with Paystack gateway.',
+    });
+  }
+});
+
+// Initialize Paystack checkout for Commercial Site Clone License
+app.post('/api/payments/paystack/initialize-license', async (req, res) => {
+  await ensureStoreHydrated();
+  const paystack = getPaystackConfig();
+  if (!paystack.configured) {
+    return res.status(503).json({
+      error: 'PAYSTACK_NOT_CONFIGURED',
+      message:
+        'Paystack secret key (PAYSTACK_SECRET_KEY) is not configured in server environment variables.',
+    });
+  }
+
+  const session = extractSessionFromRequest(req);
+  const authedUser = session ? hydrateUserFromSession(session) : null;
+  const email = (typeof req.body?.email === 'string' && req.body.email.trim()) || authedUser?.email || '';
+  const targetDomain = (typeof req.body?.targetDomain === 'string' && req.body.targetDomain.trim()) || 'custom-domain';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({
+      error: 'EMAIL_REQUIRED',
+      message: 'Please enter a valid email address to receive your site clone license.',
+    });
+  }
+
+  const amountKes = SITE_LICENSE_PRICE_KES;
+  const amountSubunits = amountKes * 100;
+  const baseOrigin = resolveBaseOrigin(req, req.body?.origin);
+  const callbackUrl = `${baseOrigin}/payment/callback`;
+  const reference = `KPCLIC-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+  try {
+    const initRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystack.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        amount: amountSubunits,
+        currency: 'KES',
+        reference,
+        callback_url: callbackUrl,
+        metadata: {
+          purchaseType: 'site_license',
+          userSub: authedUser?.sub || `license:${email}`,
+          targetDomain,
+          product: 'KRA PIN Checker Commercial Clone License',
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const initJson: any = await initRes.json().catch(() => ({}));
+    if (!initRes.ok || !initJson.status || !initJson.data?.authorization_url) {
+      return res.status(502).json({
+        error: 'PAYSTACK_INIT_FAILED',
+        message: initJson.message || 'Failed to initialize Paystack checkout.',
+      });
+    }
+
+    createPendingTransaction({
+      reference,
+      userSub: authedUser?.sub || `license:${email}`,
+      email,
+      purchaseType: 'site_license',
+      checksCount: 0,
+      amountKes,
+      targetDomain,
+    });
+    await flushPersistence();
+
+    return res.json({
+      authorization_url: initJson.data.authorization_url,
+      access_code: initJson.data.access_code,
+      reference,
+      amountKes,
+      targetDomain,
+    });
+  } catch (err: any) {
+    console.error('[Paystack License Init Error]', err);
+    return res.status(500).json({
+      error: 'PAYSTACK_ERROR',
+      message: err.message || 'Error communicating with Paystack gateway.',
+    });
+  }
+});
+
+// Initialize Paystack checkout for Annual Developer API Key (KSh 1,000 / year)
+app.post('/api/payments/paystack/initialize-api-key', async (req, res) => {
+  await ensureStoreHydrated();
+  const paystack = getPaystackConfig();
+  if (!paystack.configured) {
+    return res.status(503).json({
+      error: 'PAYSTACK_NOT_CONFIGURED',
+      message:
+        'Paystack secret key (PAYSTACK_SECRET_KEY) is not configured in server environment variables.',
+    });
+  }
+
+  const session = extractSessionFromRequest(req);
+  const authedUser = session ? hydrateUserFromSession(session) : null;
+  const email = (
+    (typeof req.body?.email === 'string' && req.body.email.trim()) ||
+    authedUser?.email ||
+    ''
+  ).toLowerCase();
+  const label =
+    (typeof req.body?.label === 'string' && req.body.label.trim().slice(0, 60)) ||
+    'Production API Key';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({
+      error: 'EMAIL_REQUIRED',
+      message: 'Please enter a valid email address to issue and manage your annual API key.',
+    });
+  }
+
+  const amountKes = API_KEY_ANNUAL_PRICE_KES;
+  const amountSubunits = amountKes * 100;
+  const baseOrigin = resolveBaseOrigin(req, req.body?.origin);
+  const callbackUrl = `${baseOrigin}/payment/callback`;
+  const reference = `KPCAPI-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const ownerSub = authedUser?.sub || `apikey:${email}`;
+
+  try {
+    const initRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystack.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        amount: amountSubunits,
+        currency: 'KES',
+        reference,
+        callback_url: callbackUrl,
+        metadata: {
+          purchaseType: 'api_key',
+          userSub: ownerSub,
+          apiKeyLabel: label,
+          userSnapshot: authedUser ? issueUserSessionToken(authedUser) : undefined,
+          product: `KRA PIN Checker Annual API Key (${label})`,
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const initJson: any = await initRes.json().catch(() => ({}));
+    if (!initRes.ok || !initJson.status || !initJson.data?.authorization_url) {
+      return res.status(502).json({
+        error: 'PAYSTACK_INIT_FAILED',
+        message: initJson.message || 'Failed to initialize Paystack checkout.',
+      });
+    }
+
+    createPendingTransaction({
+      reference,
+      userSub: ownerSub,
+      email,
+      purchaseType: 'api_key',
+      checksCount: 0,
+      amountKes,
+      apiKeyLabel: label,
+    });
+
+    trackCustomerFromRequest(req, {
+      user: authedUser || undefined,
+      action: 'api_key',
+      input: reference,
+      status: 'PENDING',
+      detail: `Started Paystack KSh ${amountKes}/yr API key checkout (${label})`,
+    });
+    await flushPersistence();
+
+    return res.json({
+      authorization_url: initJson.data.authorization_url,
+      access_code: initJson.data.access_code,
+      reference,
+      amountKes,
+      label,
+    });
+  } catch (err: any) {
+    console.error('[Paystack API Key Init Error]', err);
+    return res.status(500).json({
+      error: 'PAYSTACK_ERROR',
+      message: err.message || 'Error communicating with Paystack gateway.',
+    });
+  }
+});
+
+// Paystack callback handler (Supports BOTH Popup/WebView postMessage AND top-level redirect)
+const handlePaystackCallback: express.RequestHandler = async (req, res) => {
+  await ensureStoreHydrated(true);
+  const reference = (req.query.reference || req.query.trxref) as string | undefined;
+
+  const respondPaymentError = (message: string, ref?: string) => {
+    const params = new URLSearchParams({
+      payment_status: 'error',
+      payment_error: message,
+    });
+    if (ref) params.set('reference', ref);
+
+    const html = renderBridgeCallbackHtml({
+      title: 'Payment Not Completed',
+      subtitle: message,
+      isError: true,
+      payload: { type: 'KRA_PAYMENT_ERROR', error: message, reference: ref },
+      fallbackRedirectUrl: `/?${params.toString()}`,
+    });
+    return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+  };
+
+  if (!reference) {
+    return respondPaymentError('Missing Paystack transaction reference.');
+  }
+
+  try {
+    const session = extractSessionFromRequest(req);
+    if (session) hydrateUserFromSession(session);
+
+    const verification = await verifyPaystackReference(reference, session?.sub);
+    if (!verification.paid) {
+      return respondPaymentError(verification.gatewayResponse || 'Payment was not completed.', reference);
+    }
+
+    if (verification.sessionToken) {
+      setSessionCookie(res, verification.sessionToken, req);
+    }
+
+    const purchaseType = verification.transaction?.purchaseType || 'checks';
+    trackCustomerFromRequest(req, {
+      user: verification.user || undefined,
+      action: purchaseType === 'api_key' ? 'api_key' : 'payment',
+      input: reference,
+      status: 'SUCCESS',
+      detail:
+        purchaseType === 'api_key'
+          ? `Issued annual Developer API key (${verification.apiKeyRecord?.label || 'API Key'}) · KSh ${verification.transaction?.amountKes || API_KEY_ANNUAL_PRICE_KES}`
+          : `Paid KSh ${verification.transaction?.amountKes || 0} (${purchaseType})`,
+    });
+
+    if (!verification.alreadyProcessed) {
+      recordAdminNotification({
+        type: purchaseType === 'api_key' ? 'api_key' : 'payment',
+        title: purchaseType === 'api_key' ? 'Annual API Key Purchased' : 'Paystack Payment Confirmed',
+        message:
+          purchaseType === 'api_key'
+            ? `${verification.transaction?.email || 'Developer'} purchased KSh ${verification.transaction?.amountKes || API_KEY_ANNUAL_PRICE_KES}/yr API key`
+            : `${verification.transaction?.email || 'Customer'} paid KSh ${verification.transaction?.amountKes || 0} (${purchaseType})`,
+        actorName: verification.user?.name,
+        actorEmail: verification.transaction?.email || verification.user?.email,
+        actorSub: verification.user?.sub,
+        input: reference,
+        status: 'SUCCESS',
+      });
+    }
+
+    await flushPersistence();
+
+    const checksAdded = verification.transaction?.checksCount || 0;
+    const params = new URLSearchParams({
+      payment_status: 'success',
+      purchase_type: purchaseType,
+      reference,
+      checks_added: String(checksAdded),
+    });
+    if (verification.license?.licenseKey) {
+      params.set('license_key', verification.license.licenseKey);
+    }
+    if (verification.apiKeyRecord?.id) {
+      params.set('api_key_id', verification.apiKeyRecord.id);
+    }
+
+    const hash = verification.sessionToken
+      ? `#auth_token=${encodeURIComponent(verification.sessionToken)}`
+      : '';
+
+    const safeUser = verification.user
+      ? {
+          sub: verification.user.sub,
+          email: verification.user.email,
+          name: verification.user.name,
+          picture: verification.user.picture,
+          isGuest: Boolean(verification.user.isGuest),
+          isAdmin: isAdminEmail(verification.user.email),
+        }
+      : null;
+
+    const html = renderBridgeCallbackHtml({
+      title: 'Payment Confirmed',
+      subtitle:
+        purchaseType === 'site_license'
+          ? 'Your site clone license is ready!'
+          : purchaseType === 'api_key'
+          ? 'Your Annual Developer API Key (1 Year) is active!'
+          : `+${checksAdded} check(s) credited to your account.`,
+      payload: {
+        type: 'KRA_PAYMENT_SUCCESS',
+        purchaseType,
+        checksAdded,
+        reference,
+        token: verification.sessionToken || null,
+        user: safeUser,
+        credits: verification.credits || null,
+        license: verification.license || null,
+        apiKeyRecord: verification.apiKeyRecord || null,
+      },
+      fallbackRedirectUrl: `/?${params.toString()}${hash}`,
+    });
+
+    return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+  } catch (err: any) {
+    return respondPaymentError(err.message || 'Unable to verify Paystack transaction.', reference);
+  }
+};
+
+app.get(['/payment/callback', '/payment/callback/'], handlePaystackCallback);
+
+// Manual / polling verification endpoint from modal
+app.post('/api/payments/paystack/verify', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const { reference } = req.body || {};
+  if (!reference || typeof reference !== 'string') {
+    return res.status(400).json({ error: 'Transaction reference is required.' });
+  }
+
+  const cleanRef = reference.trim();
+  const existingTx = getTransaction(cleanRef);
+  const session = extractSessionFromRequest(req);
+  if (session) hydrateUserFromSession(session);
+
+  if (
+    existingTx &&
+    existingTx.userSub &&
+    !existingTx.userSub.startsWith('guest:') &&
+    !existingTx.userSub.startsWith('license:') &&
+    !existingTx.userSub.startsWith('apikey:')
+  ) {
+    if (!session || session.sub !== existingTx.userSub) {
+      return res.status(403).json({ error: 'This transaction belongs to another user account.' });
+    }
+  }
+
+  try {
+    const verification = await verifyPaystackReference(cleanRef, session?.sub);
+    if (!verification.paid) {
+      return res.status(402).json({
+        ok: false,
+        status: verification.paystackStatus,
+        message: verification.gatewayResponse || 'Payment has not succeeded yet.',
+      });
+    }
+
+    if (verification.sessionToken) {
+      setSessionCookie(res, verification.sessionToken, req);
+    }
+
+    const purchaseType = verification.transaction?.purchaseType || 'checks';
+    trackCustomerFromRequest(req, {
+      user: verification.user || undefined,
+      action: purchaseType === 'api_key' ? 'api_key' : 'payment',
+      input: cleanRef,
+      status: 'SUCCESS',
+      detail:
+        purchaseType === 'api_key'
+          ? `Verified Annual API Key KSh ${verification.transaction?.amountKes || API_KEY_ANNUAL_PRICE_KES}`
+          : `Verified payment KSh ${verification.transaction?.amountKes || 0}`,
+    });
+
+    if (!verification.alreadyProcessed) {
+      recordAdminNotification({
+        type: purchaseType === 'api_key' ? 'api_key' : 'payment',
+        title: purchaseType === 'api_key' ? 'Annual API Key Purchased' : 'Paystack Payment Confirmed',
+        message:
+          purchaseType === 'api_key'
+            ? `${verification.transaction?.email || 'Developer'} activated KSh ${verification.transaction?.amountKes || API_KEY_ANNUAL_PRICE_KES}/yr API key`
+            : `${verification.transaction?.email || 'Customer'} paid KSh ${verification.transaction?.amountKes || 0}`,
+        actorName: verification.user?.name,
+        actorEmail: verification.transaction?.email || verification.user?.email,
+        actorSub: verification.user?.sub,
+        input: cleanRef,
+        status: 'SUCCESS',
+      });
+    }
+
+    await flushPersistence();
+
+    return res.json({
+      ok: true,
+      alreadyProcessed: verification.alreadyProcessed,
+      purchaseType,
+      checksAdded: verification.transaction?.checksCount || 0,
+      transaction: verification.transaction,
+      _sessionToken: verification.sessionToken,
+      guestToken: verification.guestToken,
+      user: verification.user
+        ? {
+            sub: verification.user.sub,
+            email: verification.user.email,
+            name: verification.user.name,
+            picture: verification.user.picture,
+            isGuest: Boolean(verification.user.isGuest),
+            isAdmin: isAdminEmail(verification.user.email),
+          }
+        : null,
+      credits: verification.credits,
+      license: verification.license,
+      apiKeyRecord: verification.apiKeyRecord,
+    });
+  } catch (err: any) {
+    if (err.message === 'PAYSTACK_NOT_CONFIGURED') {
+      return res.status(503).json({
+        error: 'PAYSTACK_NOT_CONFIGURED',
+        message: 'Paystack secret key is not configured on the server.',
+      });
+    }
+    return res.status(500).json({
+      error: 'PAYSTACK_VERIFY_FAILED',
+      message: err.message || 'Failed to verify payment with Paystack.',
+    });
+  }
+});
+
+app.get('/api/payments/history', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  return res.json({
+    credits: getUserCreditsSummary(user),
+    transactions: getUserTransactions(user.sub),
+  });
+});
+
+// ==================================================
+// User Annual Developer API Key Management
+// ==================================================
+
+app.get('/api/user/api-keys', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const session = extractSessionFromRequest(req);
+  if (!session) {
+    return res.json({ apiKeys: [] });
+  }
+  const user = hydrateUserFromSession(session);
+  const apiKeys = getUserDeveloperApiKeys({ sub: user.sub, email: user.email });
+  return res.json({ apiKeys });
+});
+
+app.post('/api/user/api-keys/:id/regenerate', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  const updated = regenerateDeveloperApiKey(req.params.id, {
+    sub: user.sub,
+    email: user.email,
+    isAdmin: isAdminEmail(user.email),
+  });
+  if (!updated) {
+    return res.status(404).json({
+      error: 'API_KEY_NOT_FOUND',
+      message: 'Active API key not found for your account.',
+    });
+  }
+  await flushPersistence();
+  return res.json({ ok: true, apiKeyRecord: updated });
+});
+
+app.delete('/api/user/api-keys/:id', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  const ok = revokeDeveloperApiKey(req.params.id, {
+    sub: user.sub,
+    email: user.email,
+    isAdmin: isAdminEmail(user.email),
+  });
+  if (!ok) {
+    return res.status(404).json({
+      error: 'API_KEY_NOT_FOUND',
+      message: 'API key not found for your account.',
+    });
+  }
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+async function callKraEndpointWithRetry(
+  kind: 'id' | 'pin',
+  pathSuffix: string,
+  bodyPayload: Record<string, any>,
+  req?: express.Request
+): Promise<{ response: Response; rawText: string; data: any }> {
+  const apiUrl = `${getKraApiBaseUrl()}${pathSuffix}`;
+  const allowOwnerFallback = isOwnerDeploymentHost(req);
+  let useDefaultFallback = false;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tokenResult = await getKraAccessToken(kind, attempt > 0, useDefaultFallback, req);
+    if (!tokenResult.token) {
+      const err = new Error(tokenResult.error || 'Failed to obtain KRA OAuth access token.');
+      if (tokenResult.code) {
+        (err as any).code = tokenResult.code;
+      }
+      throw err;
+    }
+
+    const response = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'KRA-PIN-Checker/1.4',
+        Authorization: `Bearer ${tokenResult.token}`,
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(7500),
+    });
+
+    if ((response.status === 401 || response.status === 403) && attempt < 2) {
+      if (!tokenResult.usedDefaultFallback && allowOwnerFallback) {
+        useDefaultFallback = true;
+      }
+      continue;
+    }
+
+    if (response.status >= 502 && response.status <= 504 && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 250));
+      continue;
+    }
+
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error(`KRA gateway returned non-JSON response (HTTP ${response.status}).`);
+    }
+
+    if (data?.fault?.faultstring && attempt < 2 && !tokenResult.usedDefaultFallback && allowOwnerFallback) {
+      useDefaultFallback = true;
+      continue;
+    }
+
+    return { response, rawText, data };
+  }
+
+  throw new Error('Failed to authenticate request with KRA gateway.');
+}
+
+// Live KRA ID-to-PIN lookup (never silently falls back to mock data when mode === 'live')
+async function performIdLookup(
+  idNumber: string,
+  taxpayerType: 'KE' | 'NKE' | 'NKENR' | 'COMP',
+  mode: 'live' | 'sandbox',
+  req?: express.Request
+) {
+  if (mode === 'sandbox') {
+    await new Promise((r) => setTimeout(r, 250));
+    return generateDeterministicTaxpayer(idNumber, taxpayerType);
+  }
+
+  const { response, data } = await callKraEndpointWithRetry(
+    'id',
+    '/checker/v1/pin',
+    {
+      TaxpayerType: taxpayerType,
+      TaxpayerID: idNumber,
+    },
+    req
+  );
+
+  if (data?.fault?.faultstring) {
+    throw new Error(`KRA gateway error: ${data.fault.faultstring}`);
+  }
+
+  // Gateway auth/server errors should NOT consume a check credit
+  if (response.status === 401 || response.status === 403 || response.status >= 500) {
+    const errDetail = data.ErrorMessage || data.errorMessage || data.message || data.error || `HTTP ${response.status}`;
+    throw new Error(`KRA API gateway error (${response.status}): ${errDetail}`);
+  }
+
+  const payload = data?.data || data?.response || data || {};
+  const errorCode = payload.ErrorCode || payload.errorCode || data?.ErrorCode;
+  const errorMessage = payload.ErrorMessage || payload.errorMessage || data?.ErrorMessage || (!response.ok ? payload.message || data?.message : undefined);
+  const pin =
+    payload.TaxpayerPIN ||
+    payload.taxpayerPin ||
+    payload.taxpayer_pin ||
+    payload.KRAPIN ||
+    payload.kraPin ||
+    payload.PIN ||
+    payload.pin ||
+    '';
+
+  let status = payload.Status || payload.status || payload.StatusOfPIN || payload.statusOfPin || (pin ? 'Active' : undefined);
+
+  // Best-effort live enrichment: check /checker/v1/pinbypin for StatusOfPIN without failing primary lookup
+  if (pin && !errorCode && !errorMessage) {
+    try {
+      const pinToken = await getKraAccessToken('pin', false, false, req);
+      if (pinToken.token) {
+        const pinRes = await fetch(`${getKraApiBaseUrl()}/checker/v1/pinbypin`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'KRA-PIN-Checker/1.4',
+            Authorization: `Bearer ${pinToken.token}`,
+          },
+          body: JSON.stringify({ KRAPIN: pin }),
+          signal: AbortSignal.timeout(3200),
+        });
+        if (pinRes.ok) {
+          const pinJson = (await pinRes.json().catch(() => null)) as any;
+          const pinPayload = pinJson?.data || pinJson?.response || pinJson || {};
+          const enrichedStatus =
+            pinPayload.StatusOfPIN || pinPayload.statusOfPin || pinPayload.Status || pinPayload.status;
+          if (typeof enrichedStatus === 'string' && enrichedStatus.trim()) {
+            status = enrichedStatus.trim();
+          }
+        }
+      }
+    } catch {
+      // Ignore enrichment timeout
+    }
+  }
+
+  if (!response.ok && !errorCode && !errorMessage && !pin) {
+    throw new Error(`KRA API returned HTTP ${response.status}.`);
+  }
+
+  return {
+    TaxpayerPIN: pin,
+    TaxpayerName:
+      payload.TaxpayerName ||
+      payload.taxpayerName ||
+      payload.taxpayer_name ||
+      payload.Name ||
+      payload.name ||
+      (pin ? 'KENYA TAXPAYER' : ''),
+    TaxpayerType: payload.TaxpayerType || payload.taxpayerType || taxpayerType,
+    TaxpayerID: payload.TaxpayerID || payload.taxpayerId || idNumber,
+    Status: status,
+    ErrorCode: errorCode,
+    ErrorMessage: errorMessage,
+    isSimulated: false,
+  };
+}
+
+// Live KRA PIN verification (never silently falls back to mock data when mode === 'live')
+async function performPinVerify(cleanPin: string, mode: 'live' | 'sandbox', req?: express.Request) {
+  if (mode === 'sandbox') {
+    await new Promise((r) => setTimeout(r, 250));
+    return generateDeterministicPinVerification(cleanPin);
+  }
+
+  const { response, data } = await callKraEndpointWithRetry(
+    'pin',
+    '/checker/v1/pinbypin',
+    {
+      KRAPIN: cleanPin,
+    },
+    req
+  );
+
+  if (data?.fault?.faultstring) {
+    throw new Error(`KRA gateway error: ${data.fault.faultstring}`);
+  }
+
+  if (response.status === 401 || response.status === 403 || response.status >= 500) {
+    const errDetail = data.ErrorMessage || data.errorMessage || data.Message || data.message || data.error || `HTTP ${response.status}`;
+    throw new Error(`KRA API gateway error (${response.status}): ${errDetail}`);
+  }
+
+  const payload = data?.data || data?.response || data || {};
+  const rawObligations = payload.Obligations || payload.obligations || payload.Obligation;
+  let obligations: string[] | undefined;
+  if (Array.isArray(rawObligations)) {
+    obligations = rawObligations
+      .map((item: any) =>
+        typeof item === 'string'
+          ? item
+          : item?.obligationName || item?.ObligationName || item?.name || item?.Name || ''
+      )
+      .filter(Boolean);
+  } else if (typeof rawObligations === 'string' && rawObligations.trim()) {
+    obligations = [rawObligations.trim()];
+  }
+
+  const errorCode = payload.ErrorCode || payload.errorCode || data?.ErrorCode;
+  const message =
+    payload.Message ||
+    payload.message ||
+    payload.ErrorMessage ||
+    payload.errorMessage ||
+    data?.ErrorMessage;
+
+  if (!response.ok && !errorCode && !message) {
+    throw new Error(`KRA API returned HTTP ${response.status}.`);
+  }
+
+  return {
+    KRAPIN: payload.KRAPIN || payload.kraPin || payload.TaxpayerPIN || payload.pin || cleanPin,
+    Name: payload.Name || payload.name || payload.TaxpayerName || payload.taxpayerName || 'TAXPAYER',
+    StatusOfPIN:
+      payload.StatusOfPIN ||
+      payload.statusOfPin ||
+      payload.Status ||
+      payload.status ||
+      (errorCode ? 'Invalid' : 'Active'),
+    Obligations: obligations && obligations.length > 0 ? obligations : ['Income Tax - Resident Individual'],
+    TaxpayerType:
+      payload.TaxpayerType ||
+      payload.taxpayerType ||
+      (cleanPin.startsWith('P') ? 'Non-Individual / Company' : 'Individual Resident'),
+    ErrorCode: errorCode,
+    Message: message,
+    isSimulated: false,
+  };
+}
+
+// ID to PIN Lookup endpoint (Logged-in OR Guest Paid Check Metered)
+app.post('/api/kra/id-lookup', async (req, res) => {
+  await ensureStoreHydrated();
+  const { idNumber, taxpayerType = 'KE', mode = 'live' } = req.body || {};
+  const cleanId = typeof idNumber === 'string' ? idNumber.trim() : '';
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanId);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  if (!cleanId) {
+    return res.status(400).json({ error: 'ID Number is required' });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanId)) {
+    await flushPersistence();
+    return;
+  }
+
+  const resolvedMode = mode === 'sandbox' ? 'sandbox' : 'live';
+
+  try {
+    const result = await performIdLookup(cleanId, taxpayerType, resolvedMode, req);
+    const apiKeyMeta = requestApiKeyMap.get(req);
+
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const lookupData = result as any;
+    const ok = Boolean(lookupData.TaxpayerPIN && !lookupData.ErrorCode && !lookupData.ErrorMessage);
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'id',
+      input: cleanId,
+      status: ok ? 'SUCCESS' : 'FAILED',
+      detail: ok
+        ? `${lookupData.TaxpayerPIN} · ${lookupData.TaxpayerName || 'Verified'}${apiKeyMeta ? ` (${apiKeyMeta.label})` : ''}`
+        : lookupData.ErrorMessage || 'Not Found',
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'id_check',
+      title: apiKeyMeta ? 'API ID Lookup Check' : 'User ID Lookup Check',
+      message: `${updatedUser.email} checked ID ${cleanId} → ${ok ? lookupData.TaxpayerPIN : 'Not Found'}`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanId,
+      status: ok ? 'SUCCESS' : 'FAILED',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'id',
+      input: cleanId,
+      taxpayerType,
+      success: ok,
+      resultTitle: ok ? `PIN: ${lookupData.TaxpayerPIN}` : 'ID Lookup Failed',
+      resultDetail: ok
+        ? `${lookupData.TaxpayerName || 'Verified Taxpayer'}${apiKeyMeta ? ` · via ${apiKeyMeta.label}` : ''}`
+        : lookupData.ErrorMessage || 'Record not found',
+      pin: lookupData.TaxpayerPIN || undefined,
+      taxpayerName: lookupData.TaxpayerName || undefined,
+      status: lookupData.Status || (ok ? 'Active' : 'Not Found'),
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+    return res.json({
+      ...result,
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('ID Lookup Error:', err.message);
+    const msg = err.message || 'Error communicating with KRA server';
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'id',
+      input: cleanId,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: msg,
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res
+      .status(isMissingKeys ? 503 : 502)
+      .json({ error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR', message: msg });
+  }
+});
+
+// PIN Verification endpoint (Logged-in OR Guest Paid Check Metered)
+app.post('/api/kra/pin-verify', async (req, res) => {
+  await ensureStoreHydrated();
+  const { pin, mode = 'live' } = req.body || {};
+  const cleanPin = typeof pin === 'string' ? pin.trim().toUpperCase() : '';
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanPin);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  if (!cleanPin) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'KRA PIN is required' });
+  }
+
+  if (!/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Invalid KRA PIN format. Expected format: A012345678Z or P051234567X',
+    });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanPin)) {
+    await flushPersistence();
+    return;
+  }
+
+  try {
+    const result = await performPinVerify(cleanPin, mode === 'sandbox' ? 'sandbox' : 'live', req);
+    const apiKeyMeta = requestApiKeyMap.get(req);
+
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const isInvalid = Boolean(
+      result.ErrorCode || (result.StatusOfPIN && result.StatusOfPIN.toLowerCase().includes('invalid'))
+    );
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'pin',
+      input: cleanPin,
+      status: isInvalid ? 'INVALID' : 'SUCCESS',
+      detail: !isInvalid
+        ? `${result.Name}${apiKeyMeta ? ` (${apiKeyMeta.label})` : ''}`
+        : result.Message || 'Verification failed',
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'pin_check',
+      title: apiKeyMeta ? 'API KRA PIN Check' : 'User Checked KRA PIN',
+      message: `${updatedUser.email} verified ${cleanPin} → ${!isInvalid ? result.Name : 'Invalid PIN'}`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanPin,
+      status: isInvalid ? 'INVALID' : 'SUCCESS',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'pin',
+      input: cleanPin,
+      success: !isInvalid,
+      resultTitle: !isInvalid ? `${result.Name} (${result.StatusOfPIN || 'Active'})` : 'PIN Invalid',
+      resultDetail: !isInvalid
+        ? `Obligations: ${(result.Obligations || []).join(', ') || 'Income Tax'}${apiKeyMeta ? ` · via ${apiKeyMeta.label}` : ''}`
+        : result.Message || 'Verification failed',
+      pin: result.KRAPIN || cleanPin,
+      taxpayerName: result.Name,
+      status: result.StatusOfPIN || (isInvalid ? 'Invalid' : 'Active'),
+      obligations: result.Obligations,
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+    return res.json({
+      ...result,
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('PIN Verify Error:', err.message);
+    const msg = err.message || 'Error communicating with KRA server';
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'pin',
+      input: cleanPin,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: msg,
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res
+      .status(isMissingKeys ? 503 : 502)
+      .json({ error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR', message: msg });
+  }
+});
+
+// Dedicated Tax Obligations Solo Check endpoint
+app.post('/api/kra/obligations', async (req, res) => {
+  await ensureStoreHydrated();
+  const { pin, mode = 'live' } = req.body || {};
+  const cleanPin = typeof pin === 'string' ? pin.trim().toUpperCase() : '';
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanPin);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  if (!cleanPin) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'KRA PIN is required to check tax obligations.' });
+  }
+
+  if (!/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Invalid KRA PIN format. Expected format: A012345678Z or P051234567X',
+    });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanPin)) {
+    await flushPersistence();
+    return;
+  }
+
+  try {
+    const result = await performPinVerify(cleanPin, mode === 'sandbox' ? 'sandbox' : 'live', req);
+    const apiKeyMeta = requestApiKeyMap.get(req);
+
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const isInvalid = Boolean(
+      result.ErrorCode || (result.StatusOfPIN && result.StatusOfPIN.toLowerCase().includes('invalid'))
+    );
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'obligations',
+      input: cleanPin,
+      status: isInvalid ? 'INVALID' : 'SUCCESS',
+      detail: !isInvalid
+        ? `${result.Name} (${(result.Obligations || []).length} obligations)`
+        : result.Message || 'KRA PIN not active',
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'obligations_check',
+      title: apiKeyMeta ? 'API Tax Obligations Check' : 'User Checked Tax Obligations',
+      message: `${updatedUser.email} checked obligations for ${cleanPin} → ${!isInvalid ? result.Name : 'Invalid PIN'}`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanPin,
+      status: isInvalid ? 'INVALID' : 'SUCCESS',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'obligations',
+      input: cleanPin,
+      success: !isInvalid,
+      resultTitle: !isInvalid
+        ? `${result.Name} — ${(result.Obligations || []).length} Obligation(s)`
+        : 'Obligations Check Failed',
+      resultDetail: !isInvalid
+        ? (result.Obligations || []).join(', ')
+        : result.Message || 'KRA PIN not active',
+      pin: result.KRAPIN || cleanPin,
+      taxpayerName: result.Name,
+      status: result.StatusOfPIN || (isInvalid ? 'Invalid' : 'Active'),
+      obligations: result.Obligations,
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+    return res.json({
+      ...result,
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('Obligations Check Error:', err.message);
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'obligations',
+      input: cleanPin,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: err.message || 'Gateway error',
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res.status(isMissingKeys ? 503 : 502).json({
+      error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
+      message: err.message || 'Error communicating with KRA server',
+    });
+  }
+});
+
+// ==================================================
+// KRA PIN Pocket (Max 10 Saved PINs per Account)
+// ==================================================
+
+app.get('/api/user/pocket', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) {
+    await flushPersistence();
+    return;
+  }
+  return res.json({
+    pocket: getUserPinPocket(user.sub),
+    maxPins: MAX_SAVED_PINS_IN_POCKET,
+  });
+});
+
+app.post('/api/user/pocket', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) {
+    await flushPersistence();
+    return;
+  }
+
+  const {
+    idNumber,
+    taxpayerType = 'KE',
+    mode = 'live',
+    pin,
+    name,
+    status,
+    obligations,
+  } = req.body || {};
+
+  // Case 1: Save already-verified PIN directly to pocket (no duplicate charge)
+  if (typeof pin === 'string' && pin.trim()) {
+    const cleanPin = pin.trim().toUpperCase();
+    if (!/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+      return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid KRA PIN format.' });
+    }
+    const saved = savePinToUserPocket(user.sub, {
+      pin: cleanPin,
+      name: typeof name === 'string' && name.trim() ? name.trim() : 'Verified Taxpayer',
+      idNumber: typeof idNumber === 'string' ? idNumber.trim() : '',
+      taxpayerType,
+      status: typeof status === 'string' && status.trim() ? status.trim() : 'Active',
+      obligations: Array.isArray(obligations) ? obligations : undefined,
+    });
+    if (saved.ok === false) {
+      return res.status(400).json({ error: 'POCKET_FULL', message: saved.error, pocket: saved.pocket });
+    }
+    await flushPersistence();
+    return res.json({ ok: true, updated: saved.updated, pocket: saved.pocket, maxPins: MAX_SAVED_PINS_IN_POCKET });
+  }
+
+  // Case 2: User enters only National ID -> lookup KRA PIN & save into PIN Pocket
+  if (!idNumber || typeof idNumber !== 'string' || !idNumber.trim()) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Enter your ID number to retrieve and save your KRA PIN.',
+    });
+  }
+
+  const cleanId = idNumber.trim();
+  const currentPocket = getUserPinPocket(user.sub);
+  const existingById = currentPocket.find((item) => item.idNumber === cleanId && item.taxpayerType === taxpayerType);
+  if (existingById) {
+    return res.json({
+      ok: true,
+      alreadySaved: true,
+      savedItem: existingById,
+      pocket: currentPocket,
+      maxPins: MAX_SAVED_PINS_IN_POCKET,
+    });
+  }
+
+  if (currentPocket.length >= MAX_SAVED_PINS_IN_POCKET) {
+    return res.status(400).json({
+      error: 'POCKET_FULL',
+      message: `Your KRA PIN Pocket is full (maximum ${MAX_SAVED_PINS_IN_POCKET} saved PINs). Remove an older PIN first.`,
+      pocket: currentPocket,
+    });
+  }
+
+  if (!requireCheckCredits(user, res, req, cleanId)) {
+    await flushPersistence();
+    return;
+  }
+
+  try {
+    const result = (await performIdLookup(cleanId, taxpayerType, mode === 'sandbox' ? 'sandbox' : 'live', req)) as any;
+    if (result.ErrorCode || result.ErrorMessage || !result.TaxpayerPIN) {
+      return res.status(404).json({
+        error: 'PIN_NOT_FOUND',
+        message: result.ErrorMessage || 'No KRA PIN was found for that ID number.',
+      });
+    }
+
+    const deduction = consumeCheckCredit(user.sub, 1);
+    const updatedUser = deduction.ok ? deduction.user : user;
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    setSessionCookie(res, refreshedToken, req);
+
+    const saveResult = savePinToUserPocket(user.sub, {
+      pin: result.TaxpayerPIN,
+      name: result.TaxpayerName || 'Verified Taxpayer',
+      idNumber: result.TaxpayerID || cleanId,
+      taxpayerType,
+      status: result.Status || 'Active',
+    });
+
+    if (saveResult.ok === false) {
+      return res.status(400).json({ error: 'POCKET_FULL', message: saveResult.error, pocket: saveResult.pocket });
+    }
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: 'pocket',
+      input: cleanId,
+      status: 'SUCCESS',
+      detail: `Saved to Pocket: ${result.TaxpayerPIN} · ${result.TaxpayerName || 'Taxpayer'}`,
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: 'pocket_check',
+      title: 'User Checked PIN for Pocket',
+      message: `${updatedUser.email} retrieved ID ${cleanId} → ${result.TaxpayerPIN}`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanId,
+      status: 'SUCCESS',
+    });
+
+    addUserActivityLog(user.sub, {
+      mode: 'pocket',
+      input: cleanId,
+      taxpayerType,
+      success: true,
+      resultTitle: `Saved to Pocket: ${result.TaxpayerPIN}`,
+      resultDetail: `${result.TaxpayerName || 'Taxpayer'}`,
+      pin: result.TaxpayerPIN,
+      taxpayerName: result.TaxpayerName,
+      status: result.Status || 'Active',
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+    return res.json({
+      ok: true,
+      savedItem: saveResult.pocket.find((i) => i.pin === result.TaxpayerPIN.toUpperCase()),
+      pocket: saveResult.pocket,
+      maxPins: MAX_SAVED_PINS_IN_POCKET,
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    return res.status(isMissingKeys ? 503 : 502).json({
+      error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
+      message: err.message || 'Error retrieving KRA PIN for pocket.',
+    });
+  }
+});
+
+app.post('/api/user/pocket/sync', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  const incoming = Array.isArray(req.body?.items) ? req.body.items : [];
+  const merged = mergeUserPinPocket(user.sub, incoming);
+  await flushPersistence();
+  return res.json({ pocket: merged, maxPins: MAX_SAVED_PINS_IN_POCKET });
+});
+
+app.delete('/api/user/pocket/:pin', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  const next = removePinFromUserPocket(user.sub, req.params.pin || '');
+  await flushPersistence();
+  return res.json({ ok: true, pocket: next, maxPins: MAX_SAVED_PINS_IN_POCKET });
+});
+
+// ==================================================
+// Account-Synced Activity Log Endpoints
+// ==================================================
+
+app.get('/api/user/activity', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) {
+    await flushPersistence();
+    return;
+  }
+  return res.json({ logs: getUserActivityLogs(user.sub) });
+});
+
+app.post('/api/user/activity', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  const body = req.body || {};
+  if (!body.input) {
+    return res.status(400).json({ error: 'Activity input is required.' });
+  }
+  const logs = addUserActivityLog(user.sub, {
+    id: body.id,
+    mode: body.mode || 'id',
+    input: String(body.input),
+    taxpayerType: body.taxpayerType,
+    success: Boolean(body.success),
+    resultTitle: body.resultTitle,
+    resultDetail: body.resultDetail,
+    pin: body.pin,
+    taxpayerName: body.taxpayerName,
+    status: body.status,
+    obligations: Array.isArray(body.obligations) ? body.obligations : undefined,
+    timestamp: body.timestamp,
+    createdAt: body.createdAt,
+  });
+  trackCustomerFromRequest(req, {
+    user,
+    action: body.mode || 'id',
+    input: String(body.input),
+    status: body.success ? 'SUCCESS' : 'FAILED',
+    detail: body.resultDetail || body.resultTitle || 'User check logged',
+    incrementAttempt: false,
+    incrementCompleted: false,
+  });
+  await flushPersistence();
+  return res.json({ ok: true, logs });
+});
+
+app.post('/api/user/activity/sync', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  const incoming = Array.isArray(req.body?.logs) ? req.body.logs : [];
+  const logs = mergeUserActivityLogs(user.sub, incoming);
+  await flushPersistence();
+  return res.json({ logs });
+});
+
+app.delete('/api/user/activity', async (req, res) => {
+  await ensureStoreHydrated();
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  // Permanent audit log protection: regular users cannot erase permanent audit records.
+  if (isAdminEmail(user.email)) {
+    clearAdminLogs('userLogs');
+    await flushPersistence();
+    return res.json({ ok: true, logs: [] });
+  }
+
+  return res.status(403).json({
+    error: 'PERMANENT_AUDIT_LOG',
+    message:
+      'Audit logs are permanently retained for Kenya Data Protection Act compliance and security unless deleted by the System Administrator.',
+    logs: getUserActivityLogs(user.sub),
+  });
+});
+
+// Return clean JSON 404 for unknown API endpoints instead of HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'NOT_FOUND', message: 'API endpoint not found.' });
+});
+
+// Global JSON error guard for Express routes (prevents HTML 500 crashes on Vercel)
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('[Server Error]', req.path, err);
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({
+    error: 'INTERNAL_ERROR',
+    message: err?.message || 'Unexpected server error.',
+  });
+});
+
+export default app;

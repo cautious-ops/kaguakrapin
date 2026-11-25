@@ -1,0 +1,1517 @@
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import { BellRing, Scale } from 'lucide-react';
+import { Header } from './components/Header';
+import { CreditsBanner } from './components/CreditsBanner';
+import { InstallAppBanner } from './components/InstallAppBanner';
+import { TabNavigation, ActiveTab } from './components/TabNavigation';
+import { IdToPinChecker } from './components/IdToPinChecker';
+import type { SettingsModalTab } from './components/ApiDocsAndSettingsModal';
+import type { ThemePreference } from './components/SettingsSection';
+import { SeoFooter } from './components/SeoFooter';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { BrandWatermark } from './components/BrandWatermark';
+import { SmartToastItem, SmartToastStack } from './components/SmartToast';
+
+const PinVerifier = lazy(() => import('./components/PinVerifier').then((m) => ({ default: m.PinVerifier })));
+const ObligationsChecker = lazy(() =>
+  import('./components/ObligationsChecker').then((m) => ({ default: m.ObligationsChecker }))
+);
+const BulkProcessor = lazy(() => import('./components/BulkProcessor').then((m) => ({ default: m.BulkProcessor })));
+const PinPocket = lazy(() => import('./components/PinPocket').then((m) => ({ default: m.PinPocket })));
+const KraServicesShowcase = lazy(() =>
+  import('./components/KraServicesShowcase').then((m) => ({ default: m.KraServicesShowcase }))
+);
+const ActivityHistory = lazy(() =>
+  import('./components/ActivityHistory').then((m) => ({ default: m.ActivityHistory }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const ApiDocsAndSettingsModal = lazy(() =>
+  import('./components/ApiDocsAndSettingsModal').then((m) => ({ default: m.ApiDocsAndSettingsModal }))
+);
+const SettingsSection = lazy(() =>
+  import('./components/SettingsSection').then((m) => ({ default: m.SettingsSection }))
+);
+const LoginModal = lazy(() => import('./components/LoginModal').then((m) => ({ default: m.LoginModal })));
+const PaystackModal = lazy(() => import('./components/PaystackModal').then((m) => ({ default: m.PaystackModal })));
+const CloneLicenseModal = lazy(() =>
+  import('./components/CloneLicenseModal').then((m) => ({ default: m.CloneLicenseModal }))
+);
+const KenyaDataNoticeModal = lazy(() =>
+  import('./components/KenyaDataNoticeModal').then((m) => ({ default: m.KenyaDataNoticeModal }))
+);
+import {
+  disableDeviceNotifications,
+  enableDeviceNotifications,
+  isDeviceAlertsEnabled,
+  isDeviceNotificationSupported,
+  isInstalledStandaloneApp,
+  needsIOSHomeScreenForNotifications,
+  sendDeviceNotification,
+  syncPushSubscriptionWithServer,
+} from './utils/deviceNotifications';
+import {
+  AdminNotificationRecord,
+  ApiSettings,
+  ActivityCheckLog,
+  AuthUser,
+  BulkPricingTier,
+  CreditsSummary,
+  DeveloperApiKeyRecord,
+  PublicAuthConfig,
+  SavedPinRecord,
+  SiteLicenseRecord,
+  TaxpayerType,
+} from './types';
+import { getStoredApiSettings, KraAuthRequiredError } from './services/kraApi';
+import {
+  fetchPublicAuthConfig,
+  fetchCurrentSession,
+  getStoredUserSnapshot,
+  setStoredUserSnapshot,
+  getStoredSessionToken,
+  setStoredSessionToken,
+  verifyPaystackPayment,
+  logoutSession,
+  fetchPinPocket,
+  savePinToPocket,
+  syncPinPocket,
+  fetchAccountActivityLogs,
+  syncAccountActivityLogs,
+  clearAccountActivityLogs,
+  reportAppVisit,
+  fetchAdminNotifications,
+  markAdminNotificationsReadApi,
+} from './services/authAndBilling';
+
+const THEME_STORAGE_KEY = 'kra_checker_theme';
+const MAX_POCKET_PINS = 10;
+const GUEST_LOGS_STORAGE_KEY = 'kra_activity_device_guest';
+
+const getLogsStorageKey = (sub?: string | null) => (sub ? `kra_activity_${sub}` : GUEST_LOGS_STORAGE_KEY);
+const getPocketStorageKey = (sub?: string | null) => (sub ? `kra_pocket_${sub}` : null);
+
+function readStoredArray<T>(key: string | null): T[] {
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredArray<T>(key: string | null, items: T[]): void {
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function mergeLogsClient(primary: ActivityCheckLog[], secondary: ActivityCheckLog[]): ActivityCheckLog[] {
+  const combined: ActivityCheckLog[] = [];
+  const isSameEvent = (a: ActivityCheckLog, b: ActivityCheckLog) => {
+    if (a.id === b.id) return true;
+    if (
+      a.mode === b.mode &&
+      a.input === b.input &&
+      (a.pin || '') === (b.pin || '') &&
+      a.success === b.success
+    ) {
+      const t1 = Date.parse(a.createdAt || '');
+      const t2 = Date.parse(b.createdAt || '');
+      if (Number.isFinite(t1) && Number.isFinite(t2) && Math.abs(t1 - t2) < 15000) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const item of [...primary, ...secondary]) {
+    if (!item?.id) continue;
+    if (!combined.some((existing) => isSameEvent(existing, item))) {
+      combined.push(item);
+    }
+  }
+  return combined
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+    .slice(0, 500);
+}
+
+export default function App() {
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // Ignore storage access errors on strict browsers
+    }
+    return 'system';
+  });
+  const [systemDark, setSystemDark] = useState<boolean>(() => {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch {
+      return false;
+    }
+  });
+  const darkMode = themePreference === 'system' ? systemDark : themePreference === 'dark';
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('id-lookup');
+  const [apiSettings, setApiSettings] = useState<ApiSettings>(getStoredApiSettings);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('developer-api');
+  const [bulkCount, setBulkCount] = useState<number>(0);
+
+  // Auth, Paystack Credits, Bulk Tier Selection & Clone License state
+  const [authConfig, setAuthConfig] = useState<PublicAuthConfig | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(() => getStoredUserSnapshot().user);
+  const [credits, setCredits] = useState<CreditsSummary | null>(() => getStoredUserSnapshot().credits);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [isPaystackModalOpen, setIsPaystackModalOpen] = useState<boolean>(false);
+  const [paystackBulkTierId, setPaystackBulkTierId] = useState<BulkPricingTier['id'] | null>(null);
+  const [isCloneModalOpen, setIsCloneModalOpen] = useState<boolean>(false);
+  const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState<boolean>(false);
+  const [returnedLicense, setReturnedLicense] = useState<SiteLicenseRecord | null>(null);
+  const [returnedApiKey, setReturnedApiKey] = useState<DeveloperApiKeyRecord | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<SmartToastItem[]>([]);
+
+  // Real-time Admin Notifications & Device Verification Alerts State
+  const [adminNotifications, setAdminNotifications] = useState<AdminNotificationRecord[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
+  const [adminRefreshCounter, setAdminRefreshCounter] = useState<number>(0);
+  const [desktopAlertsEnabled, setDesktopAlertsEnabled] = useState<boolean>(() => isDeviceAlertsEnabled());
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kra_notif_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const initialNotifSeededRef = useRef<boolean>(false);
+  const lastPollIsoRef = useRef<string>(new Date().toISOString());
+  const desktopAlertsRef = useRef<boolean>(desktopAlertsEnabled);
+  useEffect(() => {
+    desktopAlertsRef.current = desktopAlertsEnabled;
+  }, [desktopAlertsEnabled]);
+
+  // Cross-tab prefilled values & notification deep-link targets
+  const [targetPinForVerify, setTargetPinForVerify] = useState<string>('');
+  const [targetPinForObligations, setTargetPinForObligations] = useState<string>('');
+  const [openNotifPanelSignal, setOpenNotifPanelSignal] = useState<number>(0);
+  const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
+  const [highlightedLogId, setHighlightedLogId] = useState<string | null>(null);
+  const [highlightedPin, setHighlightedPin] = useState<string | null>(null);
+  const [pendingNotifRoute, setPendingNotifRoute] = useState<{
+    view: 'result' | 'admin-activity';
+    notifId?: string | null;
+    logId?: string | null;
+    pin?: string | null;
+  } | null>(null);
+
+  // Account-synced Activity Logs & KRA PIN Pocket
+  const [logs, setLogs] = useState<ActivityCheckLog[]>(() =>
+    readStoredArray<ActivityCheckLog>(getLogsStorageKey(getStoredUserSnapshot().user?.sub))
+  );
+  const [pocket, setPocket] = useState<SavedPinRecord[]>(() =>
+    readStoredArray<SavedPinRecord>(getPocketStorageKey(getStoredUserSnapshot().user?.sub))
+  );
+
+  const showToast = useCallback((toast: Omit<SmartToastItem, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 3));
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const isAdmin = Boolean(user?.isAdmin);
+
+  // Ensure non-admins cannot remain on the admin tab
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'admin') {
+      setActiveTab('id-lookup');
+    }
+  }, [isAdmin, activeTab]);
+
+  // Dynamic SEO Title, Meta Description & Canonical URL sync per active section
+  useEffect(() => {
+    const seoByTab: Record<ActiveTab, { title: string; description: string }> = {
+      'id-lookup': {
+        title: 'KRA PIN Checker – Instant ID to PIN & iTax Verify',
+        description:
+          'Check KRA PIN using National ID, verify PIN status and iTax tax obligations, or run bulk Excel lookups online in Kenya with KRA PIN Checker.',
+      },
+      'pin-verify': {
+        title: 'Verify KRA PIN Status Online – KRA PIN Checker Kenya',
+        description:
+          'Verify any 11-character Kenyan KRA PIN on iTax to confirm taxpayer name, active status, and compliance details instantly.',
+      },
+      obligations: {
+        title: 'Check KRA Tax Obligations (PAYE, VAT) – KRA PIN Checker',
+        description:
+          'Check registered iTax tax obligations including PAYE, VAT, Individual Income Tax, and Turnover Tax for any KRA PIN in Kenya.',
+      },
+      bulk: {
+        title: 'Bulk KRA PIN Checker & Excel Export – KRA PIN Checker',
+        description:
+          'Verify multiple Kenyan National IDs and KRA PINs in bulk and download clean Excel or CSV compliance reports.',
+      },
+      pocket: {
+        title: 'KRA PIN Pocket – Saved Taxpayer PINs & Quick Verify',
+        description:
+          'Save and organize up to 10 verified KRA PINs securely in your KRA PIN Pocket for fast re-checks.',
+      },
+      services: {
+        title: 'KRA Services & iTax Assistance – Mwash Cyber Kenya',
+        description:
+          'Access fast KRA PIN registration, retrieval, nil returns, P9 filing, TCC applications, and compliance services in Kenya.',
+      },
+      history: {
+        title: 'Verification Logs & Activity History – KRA PIN Checker',
+        description:
+          'Review your permanent KRA PIN lookup findings, verified taxpayer names, and tax obligations logs.',
+      },
+      settings: {
+        title: 'Settings & Developer REST API – KRA PIN Checker',
+        description:
+          'Configure appearance, device verification alerts, and KRA PIN Checker Developer REST API keys.',
+      },
+      admin: {
+        title: 'Admin Console – KRA PIN Checker',
+        description: 'System administrator dashboard for KRA PIN Checker.',
+      },
+    };
+
+    const current = seoByTab[activeTab] || seoByTab['id-lookup'];
+    document.title = current.title;
+
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
+
+    const setMeta = (selector: string, content: string) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute('content', content);
+    };
+
+    setMeta('meta[name="description"]', current.description);
+    setMeta('meta[property="og:title"]', current.title);
+    setMeta('meta[property="og:description"]', current.description);
+    setMeta('meta[property="og:url"]', canonicalUrl);
+    setMeta('meta[name="twitter:title"]', current.title);
+    setMeta('meta[name="twitter:description"]', current.description);
+  }, [activeTab]);
+
+  // Real-time Admin Notifications: SSE stream + serverless polling fallback
+  useEffect(() => {
+    if (!isAdmin) {
+      setAdminNotifications([]);
+      setUnreadNotificationsCount(0);
+      seenNotifIdsRef.current.clear();
+      initialNotifSeededRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+
+    const pushLiveNotification = (notif: AdminNotificationRecord) => {
+      if (!notif?.id || seenNotifIdsRef.current.has(notif.id)) return;
+      seenNotifIdsRef.current.add(notif.id);
+      if (notif.createdAt > lastPollIsoRef.current) {
+        lastPollIsoRef.current = notif.createdAt;
+      }
+
+      setAdminNotifications((prev) => {
+        const merged = [notif, ...prev.filter((p) => p.id !== notif.id)].slice(0, 100);
+        return merged;
+      });
+      if (!notif.read) {
+        setUnreadNotificationsCount((c) => c + 1);
+      }
+      setAdminRefreshCounter((c) => c + 1);
+
+      showToast({
+        type: notif.type === 'payment' || notif.type === 'api_key' ? 'success' : 'info',
+        title: notif.title,
+        badge: notif.input || notif.actorEmail || notif.status || 'Live',
+        message: notif.message,
+      });
+
+      if (desktopAlertsRef.current) {
+        void sendDeviceNotification({
+          title: notif.title,
+          body: notif.message,
+          tag: notif.id,
+          url: `/?notif_view=admin-activity&notif_id=${encodeURIComponent(notif.id)}`,
+        });
+      }
+    };
+
+    const seedSnapshot = (items: AdminNotificationRecord[], unread: number) => {
+      for (const n of items) {
+        seenNotifIdsRef.current.add(n.id);
+        if (n.createdAt > lastPollIsoRef.current) {
+          lastPollIsoRef.current = n.createdAt;
+        }
+      }
+      setAdminNotifications(items);
+      setUnreadNotificationsCount(unread);
+      initialNotifSeededRef.current = true;
+    };
+
+    const token = getStoredSessionToken();
+    const streamUrl = token
+      ? `/api/admin/notifications/stream?token=${encodeURIComponent(token)}`
+      : '/api/admin/notifications/stream';
+
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource(streamUrl, { withCredentials: true });
+      eventSource.addEventListener('snapshot', (ev: MessageEvent) => {
+        if (cancelled) return;
+        try {
+          const payload = JSON.parse(ev.data);
+          seedSnapshot(payload.notifications || [], payload.unreadCount || 0);
+        } catch {
+          // Ignore malformed snapshot
+        }
+      });
+      eventSource.addEventListener('notification', (ev: MessageEvent) => {
+        if (cancelled) return;
+        try {
+          const notif = JSON.parse(ev.data) as AdminNotificationRecord;
+          pushLiveNotification(notif);
+        } catch {
+          // Ignore malformed event
+        }
+      });
+    } catch {
+      // Fallback polling below still handles updates
+    }
+
+    const pollInterval = window.setInterval(() => {
+      if (cancelled) return;
+      if (!initialNotifSeededRef.current) {
+        void fetchAdminNotifications()
+          .then((res) => {
+            if (!cancelled && !initialNotifSeededRef.current) {
+              seedSnapshot(res.notifications, res.unreadCount);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      void fetchAdminNotifications(lastPollIsoRef.current)
+        .then((res) => {
+          if (cancelled || !res.notifications.length) return;
+          // Oldest-first so UI prepends chronologically
+          const ordered = [...res.notifications].sort(
+            (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+          );
+          for (const item of ordered) {
+            pushLiveNotification(item);
+          }
+        })
+        .catch(() => {});
+    }, 6000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollInterval);
+      if (eventSource) {
+        eventSource.close();
+      }
+    };
+  }, [isAdmin, showToast]);
+
+  // Sync Account Activity Log & KRA PIN Pocket whenever active user account changes
+  useEffect(() => {
+    const sub = user?.sub;
+    if (!sub) {
+      setLogs(readStoredArray<ActivityCheckLog>(GUEST_LOGS_STORAGE_KEY));
+      setPocket([]);
+      return;
+    }
+
+    let cancelled = false;
+    const cachedLogs = readStoredArray<ActivityCheckLog>(getLogsStorageKey(sub));
+    const cachedPocket = readStoredArray<SavedPinRecord>(getPocketStorageKey(sub));
+
+    setLogs(cachedLogs);
+    setPocket(cachedPocket);
+
+    Promise.all([
+      fetchAccountActivityLogs().catch(() => [] as ActivityCheckLog[]),
+      fetchPinPocket()
+        .then((res) => ({ ok: true as const, pocket: res.pocket }))
+        .catch(() => ({ ok: false as const, pocket: [] as SavedPinRecord[] })),
+    ]).then(([serverLogs, pocketRes]) => {
+      if (cancelled) return;
+
+      const serverPocket = pocketRes.pocket;
+      const mergedLogs = mergeLogsClient(serverLogs, cachedLogs);
+      setLogs(mergedLogs);
+      writeStoredArray(getLogsStorageKey(sub), mergedLogs);
+      const serverIdSet = new Set(serverLogs.map((item) => item.id));
+      const hasUnsyncedLogs = mergedLogs.some((item) => item.id && !serverIdSet.has(item.id));
+      if (hasUnsyncedLogs) {
+        void syncAccountActivityLogs(mergedLogs);
+      }
+
+      // Merge local cache & server pocket respecting max 10 cap
+      const byPin = new Map<string, SavedPinRecord>();
+      for (const item of [...serverPocket, ...cachedPocket]) {
+        if (item?.pin && !byPin.has(item.pin.toUpperCase())) {
+          byPin.set(item.pin.toUpperCase(), { ...item, pin: item.pin.toUpperCase() });
+        }
+      }
+      const mergedPocket = Array.from(byPin.values()).slice(0, MAX_POCKET_PINS);
+      setPocket(mergedPocket);
+      writeStoredArray(getPocketStorageKey(sub), mergedPocket);
+      const serverPinSet = new Set(serverPocket.map((item) => item.pin.toUpperCase()));
+      const hasUnsyncedCachedPins = mergedPocket.some((item) => !serverPinSet.has(item.pin.toUpperCase()));
+      if (pocketRes.ok && hasUnsyncedCachedPins) {
+        void syncPinPocket(mergedPocket);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.sub]);
+
+  // Load Auth / Paystack config and current user session
+  const refreshSession = useCallback(async () => {
+    try {
+      const [cfg, session] = await Promise.all([
+        fetchPublicAuthConfig().catch(() => null),
+        fetchCurrentSession(),
+      ]);
+      if (cfg) setAuthConfig(cfg);
+      if (session.authenticated && session.user) {
+        setUser(session.user);
+        setCredits(session.credits);
+        if (!session.offlineFallback) {
+          setStoredUserSnapshot(session.user, session.credits ?? null);
+        }
+      } else if (!session.offlineFallback) {
+        setUser(null);
+        setCredits(null);
+      }
+      if (isDeviceAlertsEnabled()) {
+        setDesktopAlertsEnabled(true);
+        void syncPushSubscriptionWithServer({
+          token: getStoredSessionToken(),
+          installed: isInstalledStandaloneApp(),
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to load session:', err);
+    }
+  }, []);
+
+  // Silently renew persistent session when returning to app or regaining connectivity
+  useEffect(() => {
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSession();
+      }
+    };
+    const handleOnline = () => {
+      void refreshSession();
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [refreshSession]);
+
+  // Record every app visit (including anonymous visitors) for Admin analytics
+  useEffect(() => {
+    void reportAppVisit();
+  }, []);
+
+  // Process same-page Login & Paystack redirect results on load
+  useEffect(() => {
+    let urlChanged = false;
+
+    if (window.location.hash && window.location.hash.includes('auth_token=')) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const token = hashParams.get('auth_token');
+      if (token) {
+        setStoredSessionToken(token);
+      }
+      urlChanged = true;
+    }
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const authStatus = searchParams.get('auth_status');
+    const returnedAuthError = searchParams.get('auth_error');
+    const paymentStatus = searchParams.get('payment_status');
+    const purchaseType = searchParams.get('purchase_type');
+    const checksAdded = searchParams.get('checks_added');
+    const paymentError = searchParams.get('payment_error');
+    const reference = searchParams.get('reference');
+    const notifView = searchParams.get('notif_view');
+    const notifId = searchParams.get('notif_id');
+    const notifLog = searchParams.get('notif_log');
+    const notifPin = searchParams.get('notif_pin');
+
+    if (authStatus || returnedAuthError || paymentStatus || notifView) {
+      urlChanged = true;
+    }
+
+    if (urlChanged) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+
+    if (notifView === 'admin-activity') {
+      setPendingNotifRoute({
+        view: 'admin-activity',
+        notifId,
+      });
+    } else if (notifView === 'result') {
+      setPendingNotifRoute({
+        view: 'result',
+        logId: notifLog || '__latest__',
+        pin: notifPin,
+      });
+    }
+
+    if (returnedAuthError) {
+      setAuthError(returnedAuthError);
+      setIsAuthModalOpen(true);
+      showToast({
+        type: 'error',
+        title: 'Login Not Completed',
+        message: returnedAuthError,
+      });
+    } else if (authStatus === 'success') {
+      showToast({
+        type: 'success',
+        title: 'Login Successful',
+        badge: '10 Free Checks',
+        message: 'Your account is active and ready to verify KRA PINs.',
+      });
+    }
+
+    if (paymentStatus === 'error') {
+      showToast({
+        type: 'error',
+        title: 'Payment Not Completed',
+        message: paymentError || 'Payment was not completed.',
+      });
+    } else if (paymentStatus === 'success') {
+      if (purchaseType === 'site_license' && reference) {
+        verifyPaystackPayment(reference)
+          .then((res) => {
+            if (res.license) {
+              setReturnedLicense(res.license);
+              setIsCloneModalOpen(true);
+              showToast({
+                type: 'success',
+                title: 'Clone License Issued',
+                badge: res.license.licenseKey,
+                message: `Ready for ${res.license.targetDomain}`,
+              });
+            }
+          })
+          .catch(() => {});
+      } else if (purchaseType === 'api_key' && reference) {
+        verifyPaystackPayment(reference)
+          .then((res) => {
+            if (res.apiKeyRecord) {
+              setReturnedApiKey(res.apiKeyRecord);
+              setSettingsInitialTab('developer-api');
+              setIsSettingsOpen(true);
+              showToast({
+                type: 'success',
+                title: 'Annual API Key Activated',
+                badge: res.apiKeyRecord.label,
+                message: 'Your 1-year KRA Developer API key is ready to use.',
+              });
+            }
+          })
+          .catch(() => {});
+      } else {
+        showToast({
+          type: 'success',
+          title: 'Payment Confirmed',
+          badge: `+${checksAdded || '1'} Check(s)`,
+          message: 'Paystack credits have been added to your account.',
+        });
+      }
+    }
+
+    window.__setKraLaunchStatus?.('Checking your session & credits...');
+    const splashFallbackTimer = window.setTimeout(() => {
+      window.__dismissKraLaunchSplash?.();
+    }, 1500);
+
+    void refreshSession().finally(() => {
+      window.clearTimeout(splashFallbackTimer);
+      window.__dismissKraLaunchSplash?.();
+    });
+  }, [refreshSession, showToast]);
+
+  // Listen for popup / WebView postMessage completions from /auth/callback and /payment/callback
+  useEffect(() => {
+    const isTrustedOrigin = (origin: string) => {
+      if (!origin) return false;
+      if (origin === window.location.origin) return true;
+      try {
+        const parsed = new URL(origin);
+        return parsed.protocol === 'https:' || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      } catch {
+        return false;
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOrigin(event.origin)) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'KRA_AUTH_SUCCESS') {
+        if (data.token) {
+          setStoredSessionToken(data.token);
+        }
+        if (data.user) {
+          setUser(data.user);
+          setStoredUserSnapshot(data.user, data.credits ?? null);
+        }
+        if (data.credits) setCredits(data.credits);
+        setAuthError(null);
+        setIsAuthModalOpen(false);
+        showToast({
+          type: 'success',
+          title: 'Login Successful',
+          badge: `${data.credits?.totalRemaining ?? 10} Checks Ready`,
+          message: `Signed in${data.user?.email ? ` as ${data.user.email}` : ''}.`,
+        });
+        void refreshSession();
+      } else if (data.type === 'KRA_AUTH_ERROR') {
+        setAuthError(data.error || 'Login was not completed.');
+        setIsAuthModalOpen(true);
+        showToast({
+          type: 'error',
+          title: 'Login Error',
+          message: data.error || 'Login was not completed.',
+        });
+      } else if (data.type === 'KRA_PAYMENT_SUCCESS') {
+        if (data.token) {
+          setStoredSessionToken(data.token);
+        }
+        if (data.user) {
+          setUser(data.user);
+          setStoredUserSnapshot(data.user, data.credits ?? null);
+        }
+        if (data.credits) setCredits(data.credits);
+
+        if (data.purchaseType === 'site_license' && data.license) {
+          setReturnedLicense(data.license);
+          setIsCloneModalOpen(true);
+          showToast({
+            type: 'success',
+            title: 'Clone License Ready',
+            badge: data.license.licenseKey,
+            message: 'Your site license & deployment kit are ready.',
+          });
+        } else if (data.purchaseType === 'api_key' && data.apiKeyRecord) {
+          setReturnedApiKey(data.apiKeyRecord);
+          setSettingsInitialTab('developer-api');
+          setIsSettingsOpen(true);
+          showToast({
+            type: 'success',
+            title: 'Annual API Key Activated',
+            badge: data.apiKeyRecord.label,
+            message: 'Your 1-year Developer API Key is active.',
+          });
+        } else {
+          setIsPaystackModalOpen(false);
+          showToast({
+            type: 'success',
+            title: 'Payment Confirmed',
+            badge: `+${data.checksAdded || '1'} Check(s)`,
+            message: 'Paystack credits added to your balance.',
+          });
+        }
+        void refreshSession();
+      } else if (data.type === 'KRA_PAYMENT_ERROR') {
+        showToast({
+          type: 'error',
+          title: 'Payment Not Completed',
+          message: data.error || 'Payment was not completed.',
+        });
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [refreshSession, showToast]);
+
+  // Handle opening a device notification (either from Service Worker postMessage or desktop Notification onclick)
+  const routeFromNotificationUrl = useCallback((rawUrl?: string | null) => {
+    if (!rawUrl) return;
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const view = parsed.searchParams.get('notif_view');
+      const notifId = parsed.searchParams.get('notif_id');
+      const logId = parsed.searchParams.get('notif_log');
+      const pin = parsed.searchParams.get('notif_pin');
+      if (view === 'admin-activity') {
+        setPendingNotifRoute({ view: 'admin-activity', notifId });
+      } else if (view === 'result') {
+        setPendingNotifRoute({ view: 'result', logId: logId || '__latest__', pin });
+      }
+    } catch {
+      // Ignore malformed notification URL
+    }
+  }, []);
+
+  useEffect(() => {
+    const onCustomNotifClick = (e: Event) => {
+      const detail = (e as CustomEvent<{ url?: string }>).detail;
+      routeFromNotificationUrl(detail?.url);
+    };
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'KRA_NOTIFICATION_CLICK') {
+        routeFromNotificationUrl(event.data.url || event.data?.data?.url);
+      }
+    };
+
+    window.addEventListener('kra-notification-click', onCustomNotifClick);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    return () => {
+      window.removeEventListener('kra-notification-click', onCustomNotifClick);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [routeFromNotificationUrl]);
+
+  useEffect(() => {
+    if (!pendingNotifRoute) return;
+    if (pendingNotifRoute.view === 'admin-activity') {
+      if (isAdmin) {
+        setActiveTab('admin');
+        setHighlightedNotifId(pendingNotifRoute.notifId || null);
+        setOpenNotifPanelSignal((c) => c + 1);
+        setPendingNotifRoute(null);
+      } else if (user) {
+        // Non-admin user falls back to Activity Log
+        setActiveTab('history');
+        setPendingNotifRoute(null);
+      }
+    } else if (pendingNotifRoute.view === 'result') {
+      setActiveTab('history');
+      setHighlightedLogId(pendingNotifRoute.logId || '__latest__');
+      setHighlightedPin(pendingNotifRoute.pin || null);
+      setPendingNotifRoute(null);
+    }
+  }, [pendingNotifRoute, isAdmin, user]);
+
+  // Watch OS color scheme when set to Auto (system) with Safari fallback
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    if (typeof mq.addListener === 'function') {
+      mq.addListener(onChange);
+      return () => mq.removeListener(onChange);
+    }
+  }, []);
+
+  // Dark / Light mode effect
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    try {
+      if (themePreference === 'system') {
+        localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, [darkMode, themePreference]);
+
+  const handleLogout = async () => {
+    await logoutSession();
+    try {
+      sessionStorage.removeItem('kra_admin_overview_cache');
+    } catch {
+      // Ignore storage errors
+    }
+    setUser(null);
+    setCredits(null);
+    setLogs(readStoredArray<ActivityCheckLog>(GUEST_LOGS_STORAGE_KEY));
+    setPocket([]);
+  };
+
+  const handleCreditsUpdated = useCallback(
+    (updated: CreditsSummary) => {
+      setCredits(updated);
+      if (user) {
+        setStoredUserSnapshot(user, updated);
+      }
+    },
+    [user]
+  );
+
+  const handleSessionCreated = useCallback((newUser: AuthUser, newCredits: CreditsSummary) => {
+    setUser(newUser);
+    setCredits(newCredits);
+    setStoredUserSnapshot(newUser, newCredits);
+  }, []);
+
+  const handleRequireAuth = useCallback(() => {
+    setIsAuthModalOpen(true);
+  }, []);
+
+  const handleRequirePayment = useCallback(
+    (latestCredits?: CreditsSummary, bulkTierId?: BulkPricingTier['id']) => {
+      if (latestCredits) setCredits(latestCredits);
+      setPaystackBulkTierId(bulkTierId || null);
+      setIsPaystackModalOpen(true);
+    },
+    []
+  );
+
+  // Account-synced activity logger with rich findings
+  const handleLogActivity = useCallback(
+    (entry: {
+      mode: 'id' | 'pin' | 'obligations' | 'bulk' | 'pocket';
+      input: string;
+      taxpayerType?: TaxpayerType;
+      success: boolean;
+      resultTitle?: string;
+      resultDetail?: string;
+      pin?: string;
+      taxpayerName?: string;
+      status?: string;
+      obligations?: string[];
+    }) => {
+      const now = new Date();
+      const newLog: ActivityCheckLog = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        mode: entry.mode,
+        input: entry.input,
+        taxpayerType: entry.taxpayerType,
+        success: entry.success,
+        resultTitle: entry.resultTitle,
+        resultDetail: entry.resultDetail,
+        pin: entry.pin,
+        taxpayerName: entry.taxpayerName,
+        status: entry.status,
+        obligations: entry.obligations,
+        createdAt: now.toISOString(),
+        timestamp: now.toLocaleTimeString('en-GB', {
+          timeZone: 'Africa/Nairobi',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      };
+
+      setLogs((prev) => {
+        const updated = [newLog, ...prev].slice(0, 500);
+        writeStoredArray(getLogsStorageKey(user?.sub), updated);
+        return updated;
+      });
+
+      if (user?.sub) {
+        void syncAccountActivityLogs([newLog]);
+      }
+
+      if (desktopAlertsRef.current) {
+        let notifTitle = 'KRA Verification Notice';
+        let notifBody = `${entry.input}: ${entry.resultDetail || entry.resultTitle || 'Completed'}`;
+
+        if (entry.mode === 'bulk') {
+          notifTitle = entry.success ? 'Bulk KRA Verification Complete' : 'Bulk Verification Notice';
+          notifBody = `${entry.resultTitle || entry.input}${entry.resultDetail ? ` • ${entry.resultDetail}` : ''}`;
+        } else if (entry.success) {
+          if (entry.mode === 'id') {
+            notifTitle = `KRA PIN Found${entry.pin ? ` • ${entry.pin}` : ''}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || entry.input}${entry.status ? ` (${entry.status})` : ''}`;
+          } else if (entry.mode === 'pin') {
+            notifTitle = `KRA PIN Verified • ${entry.pin || entry.input}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || 'Verified'}${entry.status ? ` (${entry.status})` : ''}`;
+          } else if (entry.mode === 'obligations') {
+            notifTitle = `Tax Obligations Checked • ${entry.pin || entry.input}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || 'Obligations retrieved'}`;
+          } else if (entry.mode === 'pocket') {
+            notifTitle = `PIN Pocket Updated • ${entry.pin || entry.input}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || 'Saved'}`;
+          }
+        }
+
+        void sendDeviceNotification({
+          title: notifTitle,
+          body: notifBody,
+          tag: `kra-verify-${entry.mode}-${entry.pin || entry.input}-${newLog.id}`,
+          url: `/?notif_view=result&notif_log=${encodeURIComponent(newLog.id)}${
+            entry.pin ? `&notif_pin=${encodeURIComponent(entry.pin)}` : ''
+          }`,
+        });
+      }
+    },
+    [user?.sub]
+  );
+
+  const handleClearLogs = () => {
+    setLogs([]);
+    const key = getLogsStorageKey(user?.sub);
+    if (key) localStorage.removeItem(key);
+    if (user?.sub) {
+      void clearAccountActivityLogs();
+    }
+  };
+
+  // KRA PIN Pocket handlers
+  const handlePocketChange = useCallback(
+    (nextPocket: SavedPinRecord[]) => {
+      const capped = nextPocket.slice(0, MAX_POCKET_PINS);
+      setPocket(capped);
+      writeStoredArray(getPocketStorageKey(user?.sub), capped);
+      if (user?.sub) {
+        void fetchAccountActivityLogs()
+          .then((serverLogs) => {
+            if (serverLogs.length > 0) {
+              setLogs((prev) => {
+                const merged = mergeLogsClient(serverLogs, prev);
+                writeStoredArray(getLogsStorageKey(user.sub), merged);
+                return merged;
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [user?.sub]
+  );
+
+  const handleSaveToPocket = useCallback(
+    async (entry: Omit<SavedPinRecord, 'savedAt'>) => {
+      if (!user) {
+        setIsAuthModalOpen(true);
+        showToast({
+          type: 'warning',
+          title: 'Login Required to Save PIN',
+          message: 'Sign in so your KRA PIN Pocket stays synced to your account.',
+        });
+        return;
+      }
+
+      const cleanPin = entry.pin.trim().toUpperCase();
+      const exists = pocket.some((item) => item.pin === cleanPin);
+      if (!exists && pocket.length >= MAX_POCKET_PINS) {
+        showToast({
+          type: 'error',
+          title: 'KRA PIN Pocket Full',
+          badge: `${pocket.length}/${MAX_POCKET_PINS}`,
+          message: `You can store up to ${MAX_POCKET_PINS} PINs. Remove one in the PIN Pocket tab first.`,
+        });
+        return;
+      }
+
+      try {
+        const res = await savePinToPocket({
+          pin: cleanPin,
+          name: entry.name,
+          idNumber: entry.idNumber,
+          taxpayerType: entry.taxpayerType,
+          status: entry.status,
+          obligations: entry.obligations,
+        });
+        handlePocketChange(res.pocket);
+        showToast({
+          type: 'success',
+          title: exists ? 'Updated in PIN Pocket' : 'Saved to KRA PIN Pocket',
+          badge: cleanPin,
+          message: `${entry.name} (${res.pocket.length}/${MAX_POCKET_PINS} slots used)`,
+        });
+      } catch (err: any) {
+        if (err instanceof KraAuthRequiredError || err?.status === 401) {
+          setIsAuthModalOpen(true);
+        } else {
+          showToast({
+            type: 'error',
+            title: 'Could Not Save PIN',
+            message: err.message || 'Unable to save KRA PIN to your account pocket.',
+          });
+        }
+      }
+    },
+    [user, pocket, handlePocketChange, showToast]
+  );
+
+  // Cross-tab actions
+  const handleSelectPinForVerify = (pin: string) => {
+    setTargetPinForVerify(pin);
+    setActiveTab('pin-verify');
+  };
+
+  const handleSelectPinForObligations = (pin: string) => {
+    setTargetPinForObligations(pin);
+    setActiveTab('obligations');
+  };
+
+  const handleMarkNotificationsRead = useCallback(async () => {
+    try {
+      const res = await markAdminNotificationsReadApi();
+      setAdminNotifications(res.notifications);
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      // Ignore error
+    }
+  }, []);
+
+  const handleToggleDesktopAlerts = useCallback(async () => {
+    if (desktopAlertsEnabled) {
+      await disableDeviceNotifications();
+      setDesktopAlertsEnabled(false);
+      showToast({
+        type: 'info',
+        title: 'Device Notifications Paused',
+        message: 'Re-enable anytime from the bell icon in the header.',
+      });
+      return;
+    }
+
+    const result = await enableDeviceNotifications({
+      token: getStoredSessionToken(),
+      installed: isInstalledStandaloneApp(),
+    });
+
+    if (result.ok) {
+      setDesktopAlertsEnabled(true);
+      setNotifBannerDismissed(true);
+      try {
+        localStorage.setItem('kra_notif_banner_dismissed', '1');
+      } catch {
+        // Ignore storage error
+      }
+      await sendDeviceNotification({
+        title: 'KRA PIN Checker Alerts Active',
+        body: isAdmin
+          ? 'You will receive real-time login, verification, and payment alerts on this device.'
+          : 'You will receive instant notifications whenever you verify a KRA PIN on this device.',
+        tag: 'kra-alerts-enabled',
+        url: isAdmin ? '/?notif_view=admin-activity' : '/?notif_view=result',
+      });
+      showToast({
+        type: 'success',
+        title: 'Device Notifications Enabled',
+        message: isAdmin
+          ? 'Instant iOS, Android & PC alerts active for logins, KRA checks, and payments.'
+          : 'Instant iOS, Android & PC alerts active whenever you verify a KRA PIN.',
+      });
+      return;
+    }
+
+    if (result.reason === 'ios_install_required') {
+      showToast({
+        type: 'warning',
+        title: 'Install App on iPhone / iPad First',
+        message: 'Tap Share → Add to Home Screen in Safari, then open the installed app to enable iOS notifications.',
+      });
+    } else if (result.reason === 'unsupported') {
+      showToast({
+        type: 'warning',
+        title: 'Device Notifications Unsupported',
+        message: 'This browser does not support device notifications.',
+      });
+    } else if (result.reason === 'denied') {
+      showToast({
+        type: 'warning',
+        title: 'Notifications Blocked',
+        message: 'Allow notifications for KRA PIN Checker in your device or browser settings.',
+      });
+    }
+  }, [desktopAlertsEnabled, isAdmin, showToast]);
+
+  const pricePerCheck = authConfig?.pricing?.pricePerCheckKes ?? 10;
+  const minChecks = authConfig?.pricing?.minChecks ?? 2;
+  const minAmountKes = authConfig?.pricing?.minAmountKes ?? 20;
+  const licensePrice = authConfig?.pricing?.siteLicensePriceKes ?? 5000;
+  const apiKeyAnnualPriceKes = authConfig?.pricing?.apiKeyAnnualPriceKes ?? 1000;
+  const bulkTiers = authConfig?.pricing?.bulkTiers;
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased transition-colors duration-200 overflow-x-hidden relative">
+      <BrandWatermark variant="page" />
+
+      {/* Sticky Edge-to-Edge Compact Header */}
+      <Header
+        darkMode={darkMode}
+        onToggleDarkMode={() => setThemePreference(darkMode ? 'light' : 'dark')}
+        onOpenSettings={() => {
+          setActiveTab('settings');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        apiSettings={apiSettings}
+        user={user}
+        credits={credits}
+        onOpenAuth={() => setIsAuthModalOpen(true)}
+        onOpenPaystack={() => {
+          setPaystackBulkTierId(null);
+          setIsPaystackModalOpen(true);
+        }}
+        onOpenClone={() => setIsCloneModalOpen(true)}
+        onLogout={handleLogout}
+        adminNotifications={adminNotifications}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onMarkNotificationsRead={handleMarkNotificationsRead}
+        onOpenAdminDashboard={() => setActiveTab('admin')}
+        desktopAlertsEnabled={desktopAlertsEnabled}
+        onToggleDesktopAlerts={handleToggleDesktopAlerts}
+        openNotifPanelSignal={openNotifPanelSignal}
+        highlightedNotifId={highlightedNotifId}
+      />
+
+      <div className="relative z-10 w-full max-w-6xl mx-auto px-3.5 sm:px-5 pt-3.5 pb-28 sm:pb-10">
+        {/* Minimal Mobile-First Install Prompt */}
+        <InstallAppBanner />
+
+        {/* Installed App One-Tap Notification Opt-In (iOS / Android / PC) */}
+        {!desktopAlertsEnabled &&
+          !notifBannerDismissed &&
+          (isInstalledStandaloneApp() || isDeviceNotificationSupported()) &&
+          !needsIOSHomeScreenForNotifications() && (
+            <div className="mb-3 px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-900/60 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 text-slate-800 dark:text-slate-200">
+                <BellRing className="w-4 h-4 text-[#0BA4DB] shrink-0" />
+                <span>
+                  {isAdmin
+                    ? 'Allow notifications on this device to receive real-time Admin alerts for every login & verification.'
+                    : 'Allow notifications on this device to receive instant alerts whenever you verify a KRA PIN.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  id="enable-device-notifications-banner-btn"
+                  onClick={handleToggleDesktopAlerts}
+                  className="px-3 py-1.5 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] text-white font-bold text-xs cursor-pointer transition-colors"
+                >
+                  Allow Notifications
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifBannerDismissed(true);
+                    try {
+                      localStorage.setItem('kra_notif_banner_dismissed', '1');
+                    } catch {
+                      // Ignore storage error
+                    }
+                  }}
+                  className="px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Login & Credits Status Strip */}
+        <CreditsBanner
+          user={user}
+          credits={credits}
+          pricePerCheckKes={pricePerCheck}
+          minChecks={minChecks}
+          minAmountKes={minAmountKes}
+          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onOpenPaystack={() => {
+            setPaystackBulkTierId(null);
+            setIsPaystackModalOpen(true);
+          }}
+        />
+
+        {/* Tab Navigation (Top on Desktop, Fixed Thumb Bar on Mobile) */}
+        <TabNavigation
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          bulkCount={bulkCount}
+          pocketCount={pocket.length}
+          isAdmin={isAdmin}
+        />
+
+        {/* Persistent Clickable Privacy Notice Bar (Visible on Every Tab) */}
+        <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
+            <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="leading-snug">
+              <strong>Kenya Data Protection Notice:</strong> Your details are encrypted, never sold, and handled under ODPC &amp; Data Protection Act, 2019 guidelines.
+            </span>
+          </div>
+          <button
+            type="button"
+            id="global-privacy-notice-btn"
+            onClick={() => setIsPrivacyModalOpen(true)}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition-colors cursor-pointer shrink-0"
+          >
+            <span>Read Privacy Notice</span>
+          </button>
+        </div>
+
+        {/* Main Workspace Area */}
+        <main className="space-y-5 transition-all duration-150">
+          <Suspense
+            fallback={
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 text-center text-xs font-semibold text-slate-500">
+                Loading section...
+              </div>
+            }
+          >
+            {activeTab === 'id-lookup' && (
+              <IdToPinChecker
+                apiSettings={apiSettings}
+                onLogActivity={handleLogActivity}
+                onSelectPinForVerify={handleSelectPinForVerify}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'pin-verify' && (
+              <PinVerifier
+                initialPin={targetPinForVerify}
+                apiSettings={apiSettings}
+                onLogActivity={handleLogActivity}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'obligations' && (
+              <ObligationsChecker
+                initialPin={targetPinForObligations}
+                apiSettings={apiSettings}
+                onLogActivity={handleLogActivity}
+                onCreditsUpdated={handleCreditsUpdated}
+                onSaveToPocket={handleSaveToPocket}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'bulk' && (
+              <BulkProcessor
+                apiSettings={apiSettings}
+                credits={credits}
+                bulkTiers={bulkTiers}
+                onLogActivity={handleLogActivity}
+                onUpdateBulkCount={setBulkCount}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'pocket' && (
+              <PinPocket
+                pocket={pocket}
+                maxPins={MAX_POCKET_PINS}
+                apiSettings={apiSettings}
+                isAuthenticated={Boolean(user)}
+                onPocketChange={handlePocketChange}
+                onCreditsUpdated={handleCreditsUpdated}
+                onCheckObligations={handleSelectPinForObligations}
+                onVerifyPin={handleSelectPinForVerify}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'services' && <KraServicesShowcase />}
+
+            {activeTab === 'history' && (
+              <ActivityHistory
+                logs={logs}
+                userEmail={user?.email}
+                isAdmin={isAdmin}
+                onClearLogs={handleClearLogs}
+                onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+                highlightedLogId={highlightedLogId}
+                highlightedPin={highlightedPin}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsSection
+                darkMode={darkMode}
+                themePreference={themePreference}
+                onChangeThemePreference={setThemePreference}
+                desktopAlertsEnabled={desktopAlertsEnabled}
+                onToggleDesktopAlerts={handleToggleDesktopAlerts}
+                user={user}
+                credits={credits}
+                isAdmin={isAdmin}
+                apiMode={apiSettings.mode}
+                onOpenAuth={() => setIsAuthModalOpen(true)}
+                onLogout={handleLogout}
+                onOpenPaystack={() => {
+                  setPaystackBulkTierId(null);
+                  setIsPaystackModalOpen(true);
+                }}
+                onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+                onOpenDeveloperSettings={(tab = 'developer-api') => {
+                  setSettingsInitialTab(isAdmin ? tab : 'developer-api');
+                  setIsSettingsOpen(true);
+                }}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onOpenClone={() => setIsCloneModalOpen(true)}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'admin' && isAdmin && (
+              <AdminDashboard
+                onOpenSettings={() => {
+                  setSettingsInitialTab('setup');
+                  setIsSettingsOpen(true);
+                }}
+                onOpenClone={() => setIsCloneModalOpen(true)}
+                licensePriceKes={licensePrice}
+                refreshTrigger={adminRefreshCounter}
+                onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+              />
+            )}
+
+            {/* Featured KRA Services Strip on primary checker tabs */}
+            {activeTab !== 'services' && activeTab !== 'admin' && activeTab !== 'settings' && (
+              <KraServicesShowcase
+                compact
+                onViewAll={() => setActiveTab('services')}
+              />
+            )}
+          </Suspense>
+        </main>
+
+        {/* Footer */}
+        <SeoFooter
+          onOpenClone={() => setIsCloneModalOpen(true)}
+          onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+          onOpenApiKeys={() => {
+            setSettingsInitialTab('developer-api');
+            setIsSettingsOpen(true);
+          }}
+          siteLicensePriceKes={licensePrice}
+          apiKeyAnnualPriceKes={apiKeyAnnualPriceKes}
+        />
+
+        <Suspense fallback={null}>
+          {/* Login Modal */}
+          {isAuthModalOpen && (
+            <LoginModal
+              isOpen={isAuthModalOpen}
+              onClose={() => setIsAuthModalOpen(false)}
+              onSwitchToPaystack={() => {
+                setPaystackBulkTierId(null);
+                setIsPaystackModalOpen(true);
+              }}
+              config={authConfig}
+              authError={authError}
+              onClearError={() => setAuthError(null)}
+              onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+            />
+          )}
+
+          {/* Paystack Checkout Modal (Same-Page Redirect, Single + Bulk Pricing Packs) */}
+          {isPaystackModalOpen && (
+            <PaystackModal
+              isOpen={isPaystackModalOpen}
+              onClose={() => {
+                setIsPaystackModalOpen(false);
+                setPaystackBulkTierId(null);
+              }}
+              user={user}
+              credits={credits}
+              config={authConfig}
+              initialBulkTierId={paystackBulkTierId}
+              onCreditsUpdated={handleCreditsUpdated}
+              onSessionCreated={handleSessionCreated}
+            />
+          )}
+
+          {/* Commercial Clone License Modal */}
+          {isCloneModalOpen && (
+            <CloneLicenseModal
+              isOpen={isCloneModalOpen}
+              onClose={() => setIsCloneModalOpen(false)}
+              user={user}
+              config={authConfig}
+              initialLicense={returnedLicense}
+            />
+          )}
+
+          {/* Kenya Data Protection Act, 2019 Notice Modal */}
+          {isPrivacyModalOpen && (
+            <KenyaDataNoticeModal
+              isOpen={isPrivacyModalOpen}
+              onClose={() => setIsPrivacyModalOpen(false)}
+              adminEmail={user?.isAdmin ? user.email : 'martin.mbuco@gmail.com'}
+            />
+          )}
+
+          {/* Settings & Developer API Modal */}
+          {isSettingsOpen && (
+            <ApiDocsAndSettingsModal
+              isOpen={isSettingsOpen}
+              onClose={() => setIsSettingsOpen(false)}
+              apiSettings={apiSettings}
+              authConfig={authConfig}
+              onUpdateSettings={setApiSettings}
+              user={user}
+              isAdmin={isAdmin}
+              returnedApiKey={returnedApiKey}
+              initialTab={settingsInitialTab}
+              onOpenAuth={() => setIsAuthModalOpen(true)}
+              onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+              onNotify={showToast}
+            />
+          )}
+        </Suspense>
+
+        <OfflineIndicator />
+        <SmartToastStack toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </div>
+  );
+}

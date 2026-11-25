@@ -1,0 +1,1473 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ShieldCheck,
+  Users,
+  ShoppingBag,
+  CreditCard,
+  Settings,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
+  PackageCheck,
+  Globe,
+  Activity,
+  Download,
+  Search,
+  Trash2,
+  Scale,
+  Clock,
+  Database,
+} from 'lucide-react';
+import { AdminOverviewResponse, DatabaseTestResult } from '../types';
+import {
+  fetchAdminOverview,
+  testAdminDatabaseSave,
+  deleteAdminSystemEvent,
+  deleteAdminUserLog,
+  clearAdminLogsApi,
+  revokeAdminApiKey,
+} from '../services/authAndBilling';
+import { exportAdminVisitorsToCsv, exportAdminUserLogsToCsv } from '../utils/exportUtils';
+
+interface AdminDashboardProps {
+  onOpenSettings: () => void;
+  onOpenClone: () => void;
+  licensePriceKes: number;
+  refreshTrigger?: number;
+  onOpenPrivacyNotice?: () => void;
+}
+
+type AdminSubTab =
+  | 'customers'
+  | 'userLogs'
+  | 'activity'
+  | 'apiKeys'
+  | 'orders'
+  | 'users'
+  | 'licenses'
+  | 'setup';
+type CustomerFilter = 'all' | 'registered' | 'guest_paid' | 'anonymous';
+type EventCategoryFilter = 'all' | 'checks' | 'auth' | 'payments' | 'visits';
+
+type ConfirmDeleteTarget =
+  | { kind: 'event'; id: string }
+  | { kind: 'userLog'; sub: string; id: string }
+  | { kind: 'apiKey'; id: string; label: string }
+  | { kind: 'clear'; scope: 'events' | 'userLogs' | 'visitors' | 'all' }
+  | null;
+
+const ADMIN_OVERVIEW_CACHE_KEY = 'kra_admin_overview_cache';
+
+function readCachedAdminOverview(): AdminOverviewResponse | null {
+  try {
+    const raw = sessionStorage.getItem(ADMIN_OVERVIEW_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as AdminOverviewResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAdminOverview(res: AdminOverviewResponse): void {
+  try {
+    sessionStorage.setItem(ADMIN_OVERVIEW_CACHE_KEY, JSON.stringify(res));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  onOpenSettings,
+  onOpenClone,
+  licensePriceKes,
+  refreshTrigger = 0,
+  onOpenPrivacyNotice,
+}) => {
+  const [initialCache] = useState<AdminOverviewResponse | null>(() => readCachedAdminOverview());
+  const [data, setData] = useState<AdminOverviewResponse | null>(initialCache);
+  const [loading, setLoading] = useState<boolean>(() => !initialCache);
+  const [error, setError] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<AdminSubTab>('activity');
+  const [eventFilter, setEventFilter] = useState<EventCategoryFilter>('all');
+  const [eventSearch, setEventSearch] = useState<string>('');
+  const [customerFilter, setCustomerFilter] = useState<CustomerFilter>('all');
+  const [customerSearch, setCustomerSearch] = useState<string>('');
+  const [selectedUserSubForLogs, setSelectedUserSubForLogs] = useState<string>('all');
+  const [userLogSearch, setUserLogSearch] = useState<string>('');
+  const [confirmTarget, setConfirmTarget] = useState<ConfirmDeleteTarget>(null);
+  const [busyAction, setBusyAction] = useState<boolean>(false);
+  const [testingDb, setTestingDb] = useState<boolean>(false);
+  const [dbTestResult, setDbTestResult] = useState<DatabaseTestResult | null>(null);
+  const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const loadOverview = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchAdminOverview();
+      setData(res);
+      writeCachedAdminOverview(res);
+    } catch (err: any) {
+      if (!silent) setError(err.message || 'Failed to load administrator data.');
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  const handleRunDbTest = useCallback(async () => {
+    setTestingDb(true);
+    setActionBanner(null);
+    try {
+      const res = await testAdminDatabaseSave();
+      setDbTestResult(res);
+      setActionBanner({
+        type: res.ok ? 'success' : 'error',
+        text: res.ok
+          ? `${res.details} (${res.latencyMs}ms)`
+          : `${res.details}${res.error ? ` — ${res.error}` : ''}`,
+      });
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: err.message || 'Database save test failed.',
+      });
+    } finally {
+      setTestingDb(false);
+    }
+  }, [loadOverview]);
+
+  useEffect(() => {
+    void loadOverview(Boolean(initialCache));
+  }, [loadOverview, initialCache]);
+
+  useEffect(() => {
+    if (refreshTrigger > 0) {
+      void loadOverview(true);
+    }
+  }, [refreshTrigger, loadOverview]);
+
+  const executeConfirmedAction = async () => {
+    if (!confirmTarget) return;
+    setBusyAction(true);
+    setActionBanner(null);
+    try {
+      if (confirmTarget.kind === 'event') {
+        await deleteAdminSystemEvent(confirmTarget.id);
+        setActionBanner({ type: 'success', text: 'System event permanently deleted by Admin.' });
+      } else if (confirmTarget.kind === 'userLog') {
+        await deleteAdminUserLog(confirmTarget.sub, confirmTarget.id);
+        setActionBanner({ type: 'success', text: 'User check log permanently deleted by Admin.' });
+      } else if (confirmTarget.kind === 'apiKey') {
+        await revokeAdminApiKey(confirmTarget.id);
+        setActionBanner({ type: 'success', text: `Revoked Developer API Key "${confirmTarget.label}".` });
+      } else if (confirmTarget.kind === 'clear') {
+        await clearAdminLogsApi(confirmTarget.scope);
+        const scopeLabel =
+          confirmTarget.scope === 'all'
+            ? 'all permanent logs and visitor records'
+            : confirmTarget.scope === 'events'
+            ? 'all live system activity events'
+            : confirmTarget.scope === 'userLogs'
+            ? 'all user check logs'
+            : 'all visitor records';
+        setActionBanner({ type: 'success', text: `Admin deleted ${scopeLabel}.` });
+      }
+      setConfirmTarget(null);
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({ type: 'error', text: err.message || 'Admin delete operation failed.' });
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const stats = data?.overview.stats;
+  const setup = data?.setupStatus;
+
+  const filteredVisitors = useMemo(() => {
+    const list = data?.overview.visitors ?? [];
+    const query = customerSearch.trim().toLowerCase();
+    return list.filter((v) => {
+      if (customerFilter !== 'all' && v.accountType !== customerFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        (v.name || '').toLowerCase().includes(query) ||
+        (v.email || '').toLowerCase().includes(query) ||
+        (v.ip || '').toLowerCase().includes(query) ||
+        (v.visitorId || '').toLowerCase().includes(query) ||
+        (v.lastAction || '').toLowerCase().includes(query) ||
+        (v.userAgent || '').toLowerCase().includes(query)
+      );
+    });
+  }, [data?.overview.visitors, customerFilter, customerSearch]);
+
+  const allUserLogs = useMemo(() => data?.overview.userActivityLogs ?? [], [data?.overview.userActivityLogs]);
+
+  const userLogCountsBySub = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const log of allUserLogs) {
+      counts[log.userSub] = (counts[log.userSub] || 0) + 1;
+    }
+    return counts;
+  }, [allUserLogs]);
+
+  const filteredUserLogs = useMemo(() => {
+    const query = userLogSearch.trim().toLowerCase();
+    return allUserLogs.filter((l) => {
+      if (selectedUserSubForLogs !== 'all' && l.userSub !== selectedUserSubForLogs) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        (l.userEmail || '').toLowerCase().includes(query) ||
+        (l.userName || '').toLowerCase().includes(query) ||
+        (l.input || '').toLowerCase().includes(query) ||
+        (l.pin || '').toLowerCase().includes(query) ||
+        (l.taxpayerName || '').toLowerCase().includes(query) ||
+        (l.resultDetail || '').toLowerCase().includes(query)
+      );
+    });
+  }, [allUserLogs, selectedUserSubForLogs, userLogSearch]);
+
+  const filteredSystemEvents = useMemo(() => {
+    const events = data?.overview.systemEvents ?? [];
+    const query = eventSearch.trim().toLowerCase();
+    return events.filter((ev) => {
+      if (eventFilter === 'checks') {
+        if (!['id', 'pin', 'obligations', 'bulk', 'pocket', 'api_check'].includes(ev.action)) {
+          return false;
+        }
+      } else if (eventFilter === 'auth') {
+        if (!['login', 'logout', 'auth_prompt'].includes(ev.action)) {
+          return false;
+        }
+      } else if (eventFilter === 'payments') {
+        if (!['payment', 'api_key', 'payment_prompt'].includes(ev.action)) {
+          return false;
+        }
+      } else if (eventFilter === 'visits') {
+        if (ev.action !== 'visit') {
+          return false;
+        }
+      }
+
+      if (!query) return true;
+      return (
+        (ev.email || '').toLowerCase().includes(query) ||
+        (ev.name || '').toLowerCase().includes(query) ||
+        (ev.action || '').toLowerCase().includes(query) ||
+        (ev.input || '').toLowerCase().includes(query) ||
+        (ev.detail || '').toLowerCase().includes(query) ||
+        (ev.ip || '').toLowerCase().includes(query) ||
+        (ev.status || '').toLowerCase().includes(query) ||
+        (ev.visitorId || '').toLowerCase().includes(query)
+      );
+    });
+  }, [data?.overview.systemEvents, eventFilter, eventSearch]);
+
+  const openLogsForUser = (userSub: string) => {
+    setSelectedUserSubForLogs(userSub);
+    setSubTab('userLogs');
+  };
+
+  const getCustomerBadge = (accountType: 'registered' | 'guest_paid' | 'anonymous') => {
+    if (accountType === 'registered') {
+      return {
+        label: 'Logged In',
+        className: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300',
+      };
+    }
+    if (accountType === 'guest_paid') {
+      return {
+        label: 'Guest Paid',
+        className: 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300',
+      };
+    }
+    return {
+      label: 'Visitor',
+      className: 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300',
+    };
+  };
+
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-sm border border-slate-200 dark:border-slate-800 space-y-6">
+      {/* Admin Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 mb-0.5">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Administrator Console ({data?.adminEmail || 'martin.mbuco@gmail.com'})</span>
+          </div>
+          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+            All Customers, Live Activity, Payments &amp; Setup
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadOverview(false)}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold cursor-pointer border border-slate-700"
+          >
+            <Settings className="w-3.5 h-3.5 text-[#F6821F]" />
+            <span>API &amp; Mode Setup</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenClone}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold cursor-pointer"
+          >
+            <PackageCheck className="w-3.5 h-3.5" />
+            <span>Clone License (KSh {licensePriceKes.toLocaleString()})</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {data && !data.overview.cloudPersistenceEnabled && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div>
+              <strong>
+                {data.overview.databaseBackend?.label ||
+                  (data.runtime === 'vercel-serverless'
+                    ? 'Temporary Vercel Storage (/tmp) Active:'
+                    : 'Local File Storage Active:')}
+              </strong>{' '}
+              {data.runtime === 'vercel-serverless'
+                ? 'No connected Vercel database environment variables were detected on this deployment yet. Connect PostgreSQL (Neon / Supabase / Prisma / Vercel Postgres), Upstash / Vercel KV, Redis (REDIS_URL), or Vercel Blob in Vercel → Storage / Environment Variables and redeploy so all customer records and logs stay permanent forever.'
+                : 'To sync records permanently across Vercel deployments and restarts, connect PostgreSQL (POSTGRES_URL / DATABASE_URL), Upstash / Vercel KV (KV_REST_API_URL), Redis (REDIS_URL), or Vercel Blob.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('setup')}
+            className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer"
+          >
+            Check Setup
+          </button>
+        </div>
+      )}
+
+      {data &&
+        data.overview.cloudPersistenceEnabled &&
+        (data.overview.databaseSyncStatus?.lastWriteOk === false ||
+          data.overview.databaseSyncStatus?.lastLoadOk === false) && (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-red-800 dark:text-red-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+              <div>
+                <strong>
+                  Cloud Database Sync Error ({data.overview.databaseBackend?.label || 'Database'}):
+                </strong>{' '}
+                {data.overview.databaseSyncStatus?.lastError ||
+                  'Last read/write to the installed cloud database failed.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRunDbTest()}
+              disabled={testingDb}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] cursor-pointer disabled:opacity-60"
+            >
+              {testingDb ? 'Testing...' : 'Test DB Save'}
+            </button>
+          </div>
+        )}
+
+      {/* Summary KPI Cards */}
+      {stats && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <Users className="w-3.5 h-3.5 text-[#F6821F]" />
+              <span>All Customers &amp; Visitors</span>
+            </div>
+            <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              {stats.totalVisitors}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {stats.registeredUsers} logged in • {stats.guestPasses} guest • {stats.anonymousVisitors} visitor
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <ShoppingBag className="w-3.5 h-3.5 text-[#0BA4DB]" />
+              <span>Total Orders</span>
+            </div>
+            <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              {stats.totalOrders}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {stats.paidOrders} paid • {stats.pendingOrders} pending
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Paystack Revenue</span>
+            </div>
+            <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
+              KSh {stats.totalRevenueKes.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400">
+              {stats.totalLicenses} clone license(s)
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Total Checks Used</span>
+            </div>
+            <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+              {stats.totalChecksUsed}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {stats.totalSystemEvents ?? 0} system events •{' '}
+              {data?.overview.databaseBackend?.label || data?.runtime || 'node'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Retention & ODPC Assurance Strip */}
+      <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="flex items-start gap-2 text-emerald-900 dark:text-emerald-200">
+          <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <span>
+            <strong>Permanent Audit Policy:</strong> Logins, KRA PIN lookups, and visitor logs survive logouts and server restarts permanently under the Kenya Data Protection Act, 2019 unless deleted here by Admin.
+          </span>
+        </div>
+        {onOpenPrivacyNotice && (
+          <button
+            type="button"
+            onClick={onOpenPrivacyNotice}
+            className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer text-left sm:text-right"
+          >
+            Kenya Data Notice &rarr;
+          </button>
+        )}
+      </div>
+
+      {/* Inline Admin Delete Confirmation Bar */}
+      {confirmTarget?.kind === 'clear' && (
+        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="text-red-800 dark:text-red-200">
+            <strong>Confirm Permanent Deletion:</strong>{' '}
+            {confirmTarget.scope === 'all'
+              ? 'This will permanently delete all live events, all user check logs, and all visitor records.'
+              : confirmTarget.scope === 'events'
+              ? 'This will permanently delete all live system events.'
+              : confirmTarget.scope === 'userLogs'
+              ? 'This will permanently delete all user KRA check logs.'
+              : 'This will permanently delete all customer & visitor analytics records.'}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={executeConfirmedAction}
+              className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-50"
+            >
+              {busyAction ? 'Deleting...' : 'Confirm Delete'}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => setConfirmTarget(null)}
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionBanner && (
+        <div
+          className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+            actionBanner.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <span>{actionBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionBanner(null)}
+            className="text-[11px] font-bold hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Admin Sub-tabs */}
+      <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit">
+        {(
+          [
+            { id: 'activity', label: `All Logs & Records (${data?.overview.systemEvents?.length ?? 0})` },
+            { id: 'userLogs', label: `Check Findings (${allUserLogs.length})` },
+            { id: 'customers', label: `All Customers (${data?.overview.visitors?.length ?? 0})` },
+            { id: 'apiKeys', label: `API Keys (${data?.overview.developerApiKeys?.length ?? 0})` },
+            { id: 'orders', label: `Orders & Payments (${data?.overview.orders.length ?? 0})` },
+            { id: 'users', label: `Accounts (${data?.overview.users.length ?? 0})` },
+            { id: 'licenses', label: `Licenses (${data?.overview.licenses.length ?? 0})` },
+            { id: 'setup', label: 'Setup & Keys' },
+          ] as { id: AdminSubTab; label: string }[]
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setSubTab(t.id)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              subTab === t.id
+                ? 'bg-white dark:bg-slate-900 text-[#F6821F] shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Per-User Check Logs Table */}
+      {subTab === 'userLogs' && (
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedUserSubForLogs}
+                onChange={(e) => setSelectedUserSubForLogs(e.target.value)}
+                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+              >
+                <option value="all">All Users ({allUserLogs.length} logs)</option>
+                {(data?.overview.users ?? []).map((u) => (
+                  <option key={u.sub} value={u.sub}>
+                    {u.email || u.name} ({userLogCountsBySub[u.sub] || 0})
+                  </option>
+                ))}
+              </select>
+
+              {selectedUserSubForLogs !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedUserSubForLogs('all')}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
+                >
+                  Show All
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 md:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={userLogSearch}
+                  onChange={(e) => setUserLogSearch(e.target.value)}
+                  placeholder="Search email, PIN, ID, name..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => exportAdminUserLogsToCsv(filteredUserLogs)}
+                disabled={!filteredUserLogs.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmTarget({ kind: 'clear', scope: 'userLogs' })}
+                disabled={!allUserLogs.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete All</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredUserLogs.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No user check logs recorded yet. Every ID, PIN, Obligations, and Bulk check performed by users appears here.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">Time</th>
+                    <th className="p-3">User</th>
+                    <th className="p-3">Tool</th>
+                    <th className="p-3">Input</th>
+                    <th className="p-3">Result / Taxpayer</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Admin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredUserLogs.map((log) => {
+                    const isConfirming =
+                      confirmTarget?.kind === 'userLog' &&
+                      confirmTarget.sub === log.userSub &&
+                      confirmTarget.id === log.id;
+                    return (
+                      <tr key={`${log.userSub}-${log.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {log.createdAt ? new Date(log.createdAt).toLocaleString() : log.timestamp}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">{log.userName}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{log.userEmail}</div>
+                        </td>
+                        <td className="p-3">
+                          <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold uppercase text-[10px]">
+                            {log.mode}
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {log.input}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {log.pin ? `${log.pin} · ` : ''}
+                            {log.taxpayerName || log.resultTitle || '—'}
+                          </div>
+                          {log.resultDetail && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[260px] truncate">
+                              {log.resultDetail}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              log.success
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                            }`}
+                          >
+                            {log.success ? log.status || 'SUCCESS' : 'FAILED'}
+                          </span>
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={executeConfirmedAction}
+                                className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {busyAction ? '...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmTarget(null)}
+                                className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-semibold cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmTarget({ kind: 'userLog', sub: log.userSub, id: log.id })}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                              title="Delete log permanently"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* All Customers & Visitors Table */}
+      {subTab === 'customers' && (
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'registered', label: 'Logged In' },
+                  { id: 'guest_paid', label: 'Guest Paid' },
+                  { id: 'anonymous', label: 'Visitors' },
+                ] as { id: CustomerFilter; label: string }[]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setCustomerFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    customerFilter === f.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 md:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  placeholder="Search name, email, IP, ID..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => exportAdminVisitorsToCsv(filteredVisitors)}
+                disabled={!filteredVisitors.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmTarget({ kind: 'clear', scope: 'visitors' })}
+                disabled={!(data?.overview.visitors?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Visitors</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredVisitors.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No customers or visitors match this filter yet.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">Customer / ID</th>
+                    <th className="p-3">Email</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Device &amp; IP</th>
+                    <th className="p-3">Visits / Checks</th>
+                    <th className="p-3">Last Action</th>
+                    <th className="p-3">Last Seen</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredVisitors.map((v) => {
+                    const badge = getCustomerBadge(v.accountType);
+                    return (
+                      <tr key={v.visitorId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {v.name || 'Anonymous Visitor'}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {v.visitorId.slice(0, 18)}
+                          </div>
+                        </td>
+                        <td className="p-3 text-slate-700 dark:text-slate-300">
+                          {v.email || '—'}
+                        </td>
+                        <td className="p-3">
+                          <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <div className="inline-flex items-center gap-1 font-medium text-slate-800 dark:text-slate-200">
+                            <Globe className="w-3 h-3 text-slate-400" />
+                            <span className="uppercase text-[10px] font-bold">{v.deviceType || 'web'}</span>
+                            <span>• {v.userAgent || 'Browser'}</span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {v.ip || '—'}
+                          </div>
+                        </td>
+                        <td className="p-3 font-mono">
+                          <span className="font-bold text-slate-900 dark:text-white">{v.visitCount}</span> visits •{' '}
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            {v.checksCompleted}
+                          </span>
+                          /{v.checksAttempted} checks
+                        </td>
+                        <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[180px] truncate">
+                          {v.lastAction || 'visit'}
+                        </td>
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {new Date(v.lastSeenAt).toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Live System Activity Feed (All Checks, Logins, Logouts, Payments, API Keys & Visits) */}
+      {subTab === 'activity' && (
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Records' },
+                  { id: 'checks', label: 'KRA Checks' },
+                  { id: 'auth', label: 'Logins & Logouts' },
+                  { id: 'payments', label: 'Payments & API Keys' },
+                  { id: 'visits', label: 'Visits' },
+                ] as { id: EventCategoryFilter; label: string }[]
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setEventFilter(cat.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    eventFilter === cat.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[190px] md:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={eventSearch}
+                  onChange={(e) => setEventSearch(e.target.value)}
+                  placeholder="Search user, PIN, ID, login, IP..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setConfirmTarget({ kind: 'clear', scope: 'events' })}
+                disabled={!(data?.overview.systemEvents?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Live Events</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmTarget({ kind: 'clear', scope: 'all' })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Purge All Logs</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            Showing <strong>{filteredSystemEvents.length}</strong> of{' '}
+            <strong>{data?.overview.systemEvents?.length ?? 0}</strong> permanent records (every login, logout, ID/PIN/Obligations/Bulk check, API call, payment, and visit) stored unless deleted by Admin.
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredSystemEvents.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No log records match this filter yet.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">Timestamp</th>
+                    <th className="p-3">Customer / Visitor</th>
+                    <th className="p-3">Action</th>
+                    <th className="p-3">Input</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Device / IP</th>
+                    <th className="p-3">Detail</th>
+                    <th className="p-3 text-right">Admin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredSystemEvents.map((ev) => {
+                    const isConfirming = confirmTarget?.kind === 'event' && confirmTarget.id === ev.id;
+                    const lowerStatus = (ev.status || '').toLowerCase();
+                    const isSuccessStatus = lowerStatus === 'success' || lowerStatus === 'ok';
+                    const isErrorStatus =
+                      lowerStatus === 'failed' || lowerStatus === 'blocked' || lowerStatus === 'error';
+                    return (
+                      <tr key={ev.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {new Date(ev.createdAt).toLocaleString()}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {ev.email || ev.name || 'Anonymous Visitor'}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {ev.visitorId.slice(0, 16)}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold uppercase text-[10px]">
+                            <Activity className="w-3 h-3 text-[#F6821F]" />
+                            {ev.action}
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono text-slate-700 dark:text-slate-300">
+                          {ev.input || '—'}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              isSuccessStatus
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : isErrorStatus
+                                ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {ev.status || 'logged'}
+                          </span>
+                        </td>
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {ev.deviceType || 'web'} • {ev.ip || '—'}
+                        </td>
+                        <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[260px] truncate" title={ev.detail || ''}>
+                          {ev.detail || '—'}
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={executeConfirmedAction}
+                                className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {busyAction ? '...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmTarget(null)}
+                                className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-semibold cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmTarget({ kind: 'event', id: ev.id })}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                              title="Delete event permanently"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Paid Annual Developer API Keys Table */}
+      {subTab === 'apiKeys' && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          {!(data?.overview.developerApiKeys?.length) ? (
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No paid annual Developer API Keys (KSh 1,000/yr) issued yet.
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                <tr>
+                  <th className="p-3">Label &amp; Developer</th>
+                  <th className="p-3">Key Preview</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Requests</th>
+                  <th className="p-3">Validity (1 Yr)</th>
+                  <th className="p-3 text-right">Admin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {data.overview.developerApiKeys.map((k) => {
+                  const isExpired = Date.now() > Date.parse(k.expiresAt);
+                  const isActive = k.status === 'active' && !isExpired;
+                  const isConfirming = confirmTarget?.kind === 'apiKey' && confirmTarget.id === k.id;
+                  return (
+                    <tr key={k.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="p-3">
+                        <div className="font-semibold text-slate-900 dark:text-white">{k.label}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {k.email} &middot; KSh {k.amountKes.toLocaleString()}
+                        </div>
+                      </td>
+                      <td className="p-3 font-mono font-bold text-[#F6821F]">{k.keyPreview}</td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                            isActive
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          {k.status !== 'active' ? 'Revoked' : isExpired ? 'Expired' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="p-3 font-mono font-bold tabular-nums">{k.requestCount || 0}</td>
+                      <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>Exp {new Date(k.expiresAt).toLocaleDateString()}</span>
+                        </div>
+                      </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        {isActive ? (
+                          isConfirming ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={executeConfirmedAction}
+                                className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {busyAction ? '...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmTarget(null)}
+                                className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmTarget({ kind: 'apiKey', id: k.id, label: k.label })}
+                              className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-[11px] font-bold cursor-pointer"
+                            >
+                              Revoke
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* Orders & Payments Table */}
+      {subTab === 'orders' && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          {!data?.overview.orders.length ? (
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No orders or Paystack payments recorded yet.
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                <tr>
+                  <th className="p-3">Reference</th>
+                  <th className="p-3">Email</th>
+                  <th className="p-3">Type</th>
+                  <th className="p-3">Amount</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Channel</th>
+                  <th className="p-3">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {data.overview.orders.map((order) => (
+                  <tr key={order.reference} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="p-3 font-mono font-semibold text-slate-900 dark:text-white">
+                      {order.reference}
+                    </td>
+                    <td className="p-3 text-slate-700 dark:text-slate-300">{order.email}</td>
+                    <td className="p-3">
+                      {order.purchaseType === 'site_license'
+                        ? `Clone License (${order.targetDomain || 'custom'})`
+                        : order.purchaseType === 'api_key'
+                        ? `Annual API Key (${order.apiKeyLabel || '1 Year'})`
+                        : `${order.checksCount} Check(s)`}
+                    </td>
+                    <td className="p-3 font-bold text-slate-900 dark:text-white">
+                      KSh {order.amountKes.toLocaleString()}
+                    </td>
+                    <td className="p-3">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                          order.status === 'success'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            : order.status === 'failed'
+                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {order.status}
+                      </span>
+                    </td>
+                    <td className="p-3 text-slate-500 dark:text-slate-400">
+                      {order.channel || '—'}
+                    </td>
+                    <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {new Date(order.createdAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* Users Table */}
+      {subTab === 'users' && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          {!data?.overview.users.length ? (
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No user accounts recorded yet.
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                <tr>
+                  <th className="p-3">User</th>
+                  <th className="p-3">Email</th>
+                  <th className="p-3">Account</th>
+                  <th className="p-3">Free Left</th>
+                  <th className="p-3">Paid Left</th>
+                  <th className="p-3">Used</th>
+                  <th className="p-3">Check Logs</th>
+                  <th className="p-3">Last Active</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {data.overview.users.map((u) => {
+                  const logCount = userLogCountsBySub[u.sub] || 0;
+                  return (
+                    <tr key={u.sub} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="p-3 font-semibold text-slate-900 dark:text-white">{u.name}</td>
+                      <td className="p-3 text-slate-700 dark:text-slate-300">{u.email}</td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            u.isGuest
+                              ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                              : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {u.isGuest ? 'Guest Pass' : 'Logged In'}
+                        </span>
+                      </td>
+                      <td className="p-3 font-mono">{u.freeChecksRemaining}</td>
+                      <td className="p-3 font-mono">{u.paidChecksRemaining}</td>
+                      <td className="p-3 font-mono font-bold">{u.totalChecksUsed}</td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => openLogsForUser(u.sub)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#F6821F]/15 text-[#F6821F] font-bold text-[11px] cursor-pointer"
+                        >
+                          View Logs ({logCount})
+                        </button>
+                      </td>
+                      <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {new Date(u.updatedAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* Licenses Table */}
+      {subTab === 'licenses' && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          {!data?.overview.licenses.length ? (
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No commercial clone licenses issued yet.
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                <tr>
+                  <th className="p-3">License Key</th>
+                  <th className="p-3">Email</th>
+                  <th className="p-3">Domain</th>
+                  <th className="p-3">Amount</th>
+                  <th className="p-3">Issued</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {data.overview.licenses.map((lic) => (
+                  <tr key={lic.licenseKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="p-3 font-mono font-bold text-[#F6821F]">{lic.licenseKey}</td>
+                    <td className="p-3">{lic.email}</td>
+                    <td className="p-3 font-mono">{lic.targetDomain}</td>
+                    <td className="p-3 font-bold">KSh {lic.amountKes.toLocaleString()}</td>
+                    <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {new Date(lic.createdAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* Setup & Env Keys Checklist */}
+      {subTab === 'setup' && setup && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700 space-y-2.5">
+            <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4 text-[#F6821F]" />
+              <span>Environment Variables Status</span>
+            </h3>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span>Login Service (LOGIN_DOMAIN / ID / SECRET)</span>
+                {setup.loginDomain && setup.loginClientId && setup.loginClientSecret ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Missing Env
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Paystack Secret (PAYSTACK_SECRET_KEY)</span>
+                {setup.paystackSecretKey ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Missing Env
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Paystack Public Key (PAYSTACK_PUBLIC_KEY)</span>
+                {setup.paystackPublicKey ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+                    Optional
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>KRA ID / PIN GavaConnect Keys</span>
+                {setup.kraKeysSaved ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Missing Env
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>External API Keys (DEVELOPER_API_KEYS)</span>
+                {setup.developerApiKeys ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+                    Optional
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  Permanent Cloud Database
+                  {data?.overview.databaseBackend?.envHint
+                    ? ` (${data.overview.databaseBackend.envHint})`
+                    : ''}
+                </span>
+                {data?.overview.cloudPersistenceEnabled ? (
+                  data?.overview.databaseSyncStatus?.lastWriteOk === false ||
+                  data?.overview.databaseSyncStatus?.lastLoadOk === false ? (
+                    <span className="inline-flex items-center gap-1 text-red-600 font-bold text-right">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sync Failed — {data.overview.databaseBackend?.label}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-right">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{data?.overview.databaseBackend?.label || 'Permanent & Shared'}</span>
+                    </span>
+                  )
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold text-right">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {data?.overview.databaseBackend?.label ||
+                        (data?.runtime === 'vercel-serverless' ? 'Ephemeral /tmp Only' : 'Local Disk Only')}
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {data?.overview.databaseSyncStatus && (
+                <div className="pt-2 mt-2 border-t border-slate-200/70 dark:border-slate-700 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-300">Last Cloud Load</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {data.overview.databaseSyncStatus.lastLoadOk === true
+                        ? `OK (${data.overview.databaseSyncStatus.lastLoadAt ? new Date(data.overview.databaseSyncStatus.lastLoadAt).toLocaleTimeString() : 'synced'})`
+                        : data.overview.databaseSyncStatus.lastLoadOk === false
+                        ? 'Failed'
+                        : 'Pending'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-300">Last Cloud Save</span>
+                    <span
+                      className={`font-semibold ${
+                        data.overview.databaseSyncStatus.lastWriteOk === false
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {data.overview.databaseSyncStatus.lastWriteOk === true
+                        ? `OK (${data.overview.databaseSyncStatus.lastWriteAt ? new Date(data.overview.databaseSyncStatus.lastWriteAt).toLocaleTimeString() : 'saved'})`
+                        : data.overview.databaseSyncStatus.lastWriteOk === false
+                        ? 'Failed'
+                        : 'No writes yet'}
+                    </span>
+                  </div>
+                  {data.overview.databaseSyncStatus.lastError && (
+                    <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 font-mono break-words">
+                      {data.overview.databaseSyncStatus.lastError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dbTestResult && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] ${
+                    dbTestResult.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  <div className="font-bold">
+                    {dbTestResult.ok ? 'Roundtrip Save Verified' : 'Roundtrip Save Failed'} ({dbTestResult.latencyMs}ms)
+                  </div>
+                  <div>{dbTestResult.details}</div>
+                  {dbTestResult.error && <div className="font-mono mt-1 break-words">{dbTestResult.error}</div>}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700 space-y-2.5">
+            <h3 className="font-bold text-slate-900 dark:text-white text-sm">
+              Per-Clone Key Management, External API &amp; Persistence
+            </h3>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              Only <strong>{data?.adminEmail}</strong> can access this Admin Console. Cloned deployments require their own KRA, Login, Paystack, and Admin keys on initial install. Permanent storage auto-detects any installed Vercel database: <code>POSTGRES_URL</code> / <code>DATABASE_URL</code> (Neon, Supabase, Prisma, Cloud SQL), <code>KV_REST_API_URL</code> / <code>UPSTASH_REDIS_REST_URL</code>, <code>REDIS_URL</code>, or <code>BLOB_READ_WRITE_TOKEN</code>.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRunDbTest()}
+                disabled={testingDb}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+              >
+                <Database className={`w-3.5 h-3.5 ${testingDb ? 'animate-pulse' : ''}`} />
+                <span>{testingDb ? 'Testing Save & Read...' : 'Test Database Save'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Open Env Template &amp; External API Docs</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
