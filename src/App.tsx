@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { BellRing, Scale } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { Header } from './components/Header';
 import { CreditsBanner } from './components/CreditsBanner';
 import { InstallAppBanner } from './components/InstallAppBanner';
@@ -1512,6 +1513,7 @@ export default function App() {
         <OfflineIndicator />
         <SmartToastStack toasts={toasts} onDismiss={dismissToast} />
       </div>
+      <Analytics />
     </div>
   );
 }
