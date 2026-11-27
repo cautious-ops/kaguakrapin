@@ -19,6 +19,7 @@ import {
   VerifiedOrderContext,
   buildWhatsAppOrderUrl,
 } from '../data/kraServices';
+import { recordKraServiceOrder } from '../services/authAndBilling';
 import { SavedPinRecord } from '../types';
 
 export { MWASH_KRA_SERVICES, MWASH_SERVICES_URL, WHATSAPP_NUMBER, buildWhatsAppOrderUrl };
@@ -119,6 +120,22 @@ export const KraServicesShowcase: React.FC<KraServicesShowcaseProps> = ({
     );
   };
 
+  const handleTrackOrder = (servicesToRecord: KraServiceItem[]) => {
+    void recordKraServiceOrder({
+      services: servicesToRecord.map((svc) => ({
+        id: svc.id,
+        title: svc.title,
+        shortLabel: svc.shortLabel,
+        priceAmount: svc.priceAmount,
+      })),
+      source: 'services_portal',
+      pin: activeOrderContext?.pin || undefined,
+      taxpayerName: activeOrderContext?.taxpayerName || undefined,
+      idNumber: activeOrderContext?.idNumber || undefined,
+      note: orderNote.trim() || undefined,
+    });
+  };
+
   return (
     <section className="space-y-4">
       {/* Header Banner */}
@@ -147,6 +164,7 @@ export const KraServicesShowcase: React.FC<KraServicesShowcaseProps> = ({
               href={buildWhatsAppOrderUrl(selectedServices, activeOrderContext, orderNote)}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => handleTrackOrder(selectedServices)}
               className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-bold text-xs shadow-sm transition-colors whitespace-nowrap"
             >
               <MessageCircle className="w-4 h-4 fill-current" />
@@ -314,6 +332,7 @@ export const KraServicesShowcase: React.FC<KraServicesShowcaseProps> = ({
                     href={buildWhatsAppOrderUrl(selectedServices, activeOrderContext, orderNote)}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => handleTrackOrder(selectedServices)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white font-bold shadow-xs transition-colors"
                   >
                     <MessageCircle className="w-3.5 h-3.5 fill-current" />
@@ -417,6 +436,7 @@ export const KraServicesShowcase: React.FC<KraServicesShowcaseProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     id={`whatsapp-order-${service.id}`}
+                    onClick={() => handleTrackOrder([service])}
                     className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-bold text-xs shadow-xs transition-colors whitespace-nowrap"
                   >
                     <MessageCircle className="w-4 h-4 fill-current shrink-0" />

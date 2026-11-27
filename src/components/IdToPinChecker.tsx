@@ -19,6 +19,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
 
 interface IdToPinCheckerProps {
@@ -62,6 +63,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
   const [loadingStatus, setLoadingStatus] = useState<string>('');
   const [result, setResult] = useState<IdLookupResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [offerNewPin, setOfferNewPin] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
   const [savingPocket, setSavingPocket] = useState<boolean>(false);
 
@@ -98,6 +100,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
 
     if (!cleanId) {
       const msg = 'Please enter a valid National ID or registration number.';
+      setOfferNewPin(false);
       setError(msg);
       onNotify({ type: 'warning', title: 'ID Required', message: msg });
       return;
@@ -106,6 +109,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
     setLoading(true);
     setLoadingStatus(`Validating ID ${cleanId}...`);
     setError(null);
+    setOfferNewPin(false);
     setResult(null);
 
     try {
@@ -122,6 +126,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
 
       if (data.ErrorCode || data.ErrorMessage) {
         const msg = data.ErrorMessage || 'Record not found for this ID in KRA iTax database.';
+        setOfferNewPin(true);
         setError(msg);
         onLogActivity({
           mode: 'id',
@@ -173,6 +178,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
         });
       } else {
         const msg = 'Unexpected response from KRA iTax gateway.';
+        setOfferNewPin(true);
         setError(msg);
         onLogActivity({
           mode: 'id',
@@ -186,15 +192,18 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
       }
     } catch (err: any) {
       if (err instanceof KraAuthRequiredError) {
+        setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Login or Pay From KSh 20', message: err.message });
         onRequireAuth();
       } else if (err instanceof KraPaymentRequiredError) {
+        setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Checks Used Up', message: err.message });
         onRequirePayment(err.credits);
       } else {
         const msg = err.message || 'Failed to communicate with KRA gateway.';
+        setOfferNewPin(true);
         setError(msg);
         onLogActivity({
           mode: 'id',
@@ -215,6 +224,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
     setIdNumber('');
     setResult(null);
     setError(null);
+    setOfferNewPin(false);
   };
 
   const handleSaveResultToPocket = async () => {
@@ -367,6 +377,14 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
               <div>{error}</div>
             </div>
           </div>
+        )}
+
+        {error && offerNewPin && (
+          <InvalidPinNewPinPrompt
+            checkedId={idNumber.trim()}
+            reason={error}
+            onOpenAllServices={onOpenServices}
+          />
         )}
       </div>
 

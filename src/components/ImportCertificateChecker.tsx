@@ -35,6 +35,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import type { VerifiedOrderContext } from '../data/kraServices';
 
 interface ImportCertificateCheckerProps {
@@ -101,6 +102,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerNewPin, setOfferNewPin] = useState<boolean>(false);
   const [result, setResult] = useState<ImportCertificateResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -111,10 +113,12 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
   ) => {
     const cleanPin = rawPin.trim().toUpperCase();
     if (!cleanPin) {
+      setOfferNewPin(false);
       setError('Please enter an 11-character KRA PIN number.');
       return;
     }
     if (!KRA_PIN_REGEX.test(cleanPin)) {
+      setOfferNewPin(true);
       setError('Enter a valid 11-character KRA PIN (e.g. P560500026Y or A278730054B).');
       return;
     }
@@ -124,6 +128,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
     setTableFilter('');
     setLoading(true);
     setError(null);
+    setOfferNewPin(false);
     setResult(null);
 
     try {
@@ -179,6 +184,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
       });
     } catch (err: any) {
       if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED') {
+        setOfferNewPin(false);
         onRequireAuth();
         onNotify({
           type: 'warning',
@@ -189,6 +195,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
       }
 
       if (err instanceof KraPaymentRequiredError || err?.code === 'PAYMENT_REQUIRED') {
+        setOfferNewPin(false);
         onRequirePayment(err.credits);
         onNotify({
           type: 'warning',
@@ -199,6 +206,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
       }
 
       const message = err?.message || 'Error verifying Import Certificate by PIN.';
+      setOfferNewPin(true);
       setError(message);
       onLogActivity({
         mode: 'import-certificate',
@@ -228,6 +236,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
     setTableFilter('');
     setResult(null);
     setError(null);
+    setOfferNewPin(false);
     inputRef.current?.focus();
   };
 
@@ -509,6 +518,14 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
               </div>
             </div>
           )}
+
+          {error && !loading && offerNewPin && (
+            <InvalidPinNewPinPrompt
+              checkedPin={pinNo}
+              reason={error}
+              onOpenAllServices={onOpenServices}
+            />
+          )}
         </div>
       </div>
 
@@ -738,7 +755,7 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
                 )}
               </div>
 
-              {pinLooksValid && (
+              {isResultValid && pinLooksValid && (
                 <PostVerifyKraServices
                   context={{
                     pin: activePin,
@@ -749,6 +766,14 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
                 />
               )}
             </div>
+          )}
+
+          {!isResultValid && (
+            <InvalidPinNewPinPrompt
+              checkedPin={activePin || pinNo}
+              reason={result.response_message}
+              onOpenAllServices={onOpenServices}
+            />
           )}
 
           {/* Admin Pre-Live API Diagnostics & Raw JSON Inspector */}

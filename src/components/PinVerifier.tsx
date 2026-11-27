@@ -16,6 +16,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
 
 interface PinVerifierProps {
@@ -58,6 +59,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
   const [loadingStatus, setLoadingStatus] = useState<string>('');
   const [result, setResult] = useState<PinVerifyResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [offerNewPin, setOfferNewPin] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
   const [savingPocket, setSavingPocket] = useState<boolean>(false);
 
@@ -93,6 +95,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
 
     if (!targetPin) {
       const msg = 'Please enter a KRA PIN (e.g. A012345678Z).';
+      setOfferNewPin(false);
       setError(msg);
       onNotify({ type: 'warning', title: 'KRA PIN Required', message: msg });
       return;
@@ -101,6 +104,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
     if (!/^[AP]\d{9}[A-Z]$/.test(targetPin)) {
       const msg =
         'Invalid KRA PIN format. PIN must start with A (Individual) or P (Company), followed by 9 digits and 1 letter (e.g., A012345678Z).';
+      setOfferNewPin(true);
       setError(msg);
       onNotify({ type: 'warning', title: 'Invalid PIN Format', message: msg });
       return;
@@ -109,6 +113,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
     setLoading(true);
     setLoadingStatus(`Validating KRA PIN format (${targetPin})...`);
     setError(null);
+    setOfferNewPin(false);
     setResult(null);
 
     try {
@@ -121,6 +126,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
 
       if (data.ErrorCode || (data.StatusOfPIN && data.StatusOfPIN.toLowerCase().includes('invalid'))) {
         const msg = data.Message || 'KRA PIN verification failed or PIN is not active.';
+        setOfferNewPin(true);
         setError(msg);
         onLogActivity({
           mode: 'pin',
@@ -175,15 +181,18 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
       }
     } catch (err: any) {
       if (err instanceof KraAuthRequiredError) {
+        setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Login or Pay From KSh 20', message: err.message });
         onRequireAuth();
       } else if (err instanceof KraPaymentRequiredError) {
+        setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Checks Used Up', message: err.message });
         onRequirePayment(err.credits);
       } else {
         const msg = err.message || 'Unable to connect to KRA verification gateway.';
+        setOfferNewPin(true);
         setError(msg);
         onLogActivity({
           mode: 'pin',
@@ -269,6 +278,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
                     setPin('');
                     setResult(null);
                     setError(null);
+                    setOfferNewPin(false);
                   }}
                   className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                   title="Clear input"
@@ -305,6 +315,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
                 setPin('');
                 setResult(null);
                 setError(null);
+                setOfferNewPin(false);
               }}
               className="min-h-[46px] px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-sm transition-colors cursor-pointer"
             >
@@ -321,6 +332,14 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
               <div>{error}</div>
             </div>
           </div>
+        )}
+
+        {error && offerNewPin && (
+          <InvalidPinNewPinPrompt
+            checkedPin={pin}
+            reason={error}
+            onOpenAllServices={onOpenServices}
+          />
         )}
       </div>
 

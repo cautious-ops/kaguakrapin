@@ -37,6 +37,7 @@ export interface PersistableDatabase {
   licenses: Record<string, any>;
   developerApiKeys: Record<string, any>;
   adminNotifications: any[];
+  serviceOrders?: any[];
   pinPockets: Record<string, any[]>;
   activityLogs: Record<string, any[]>;
   visitors: Record<string, any>;
@@ -45,6 +46,7 @@ export interface PersistableDatabase {
   deletedActivityKeys: string[];
   deletedPocketKeys?: string[];
   deletedUserSubs?: string[];
+  deletedServiceOrderIds?: string[];
   emailFreeLedger?: Record<string, any>;
   visitorsClearedAt?: string;
   vapidKeys?: { publicKey: string; privateKey: string };
@@ -69,6 +71,7 @@ export interface DirtyMutationBatch {
   developerApiKeys: Set<string>;
   pinPocketSubs: Set<string>;
   adminNotificationIds: Set<string>;
+  serviceOrderIds: Set<string>;
   pushSubscriptionIds: Set<string>;
   emailLedgerKeys: Set<string>;
   metaDirty: boolean;
@@ -77,8 +80,9 @@ export interface DirtyMutationBatch {
   deletePocketKeys: Set<string>; // `${sub}::${pin}`
   deleteUserSubs: Set<string>;
   deleteNotifIds: Set<string>;
+  deleteServiceOrderIds: Set<string>;
   deletePushIds: Set<string>;
-  clearScopes: Set<'events' | 'userLogs' | 'visitors' | 'all'>;
+  clearScopes: Set<'events' | 'userLogs' | 'visitors' | 'serviceOrders' | 'all'>;
 }
 
 export function createDirtyBatch(): DirtyMutationBatch {
@@ -93,6 +97,7 @@ export function createDirtyBatch(): DirtyMutationBatch {
     developerApiKeys: new Set(),
     pinPocketSubs: new Set(),
     adminNotificationIds: new Set(),
+    serviceOrderIds: new Set(),
     pushSubscriptionIds: new Set(),
     emailLedgerKeys: new Set(),
     metaDirty: false,
@@ -101,6 +106,7 @@ export function createDirtyBatch(): DirtyMutationBatch {
     deletePocketKeys: new Set(),
     deleteUserSubs: new Set(),
     deleteNotifIds: new Set(),
+    deleteServiceOrderIds: new Set(),
     deletePushIds: new Set(),
     clearScopes: new Set(),
   };
@@ -118,6 +124,7 @@ export function takeDirtyBatch(source: DirtyMutationBatch): DirtyMutationBatch {
     developerApiKeys: new Set(source.developerApiKeys),
     pinPocketSubs: new Set(source.pinPocketSubs),
     adminNotificationIds: new Set(source.adminNotificationIds),
+    serviceOrderIds: new Set(source.serviceOrderIds),
     pushSubscriptionIds: new Set(source.pushSubscriptionIds),
     emailLedgerKeys: new Set(source.emailLedgerKeys),
     metaDirty: source.metaDirty,
@@ -126,6 +133,7 @@ export function takeDirtyBatch(source: DirtyMutationBatch): DirtyMutationBatch {
     deletePocketKeys: new Set(source.deletePocketKeys),
     deleteUserSubs: new Set(source.deleteUserSubs),
     deleteNotifIds: new Set(source.deleteNotifIds),
+    deleteServiceOrderIds: new Set(source.deleteServiceOrderIds),
     deletePushIds: new Set(source.deletePushIds),
     clearScopes: new Set(source.clearScopes),
   };
@@ -140,6 +148,7 @@ export function takeDirtyBatch(source: DirtyMutationBatch): DirtyMutationBatch {
   source.developerApiKeys.clear();
   source.pinPocketSubs.clear();
   source.adminNotificationIds.clear();
+  source.serviceOrderIds.clear();
   source.pushSubscriptionIds.clear();
   source.emailLedgerKeys.clear();
   source.metaDirty = false;
@@ -148,6 +157,7 @@ export function takeDirtyBatch(source: DirtyMutationBatch): DirtyMutationBatch {
   source.deletePocketKeys.clear();
   source.deleteUserSubs.clear();
   source.deleteNotifIds.clear();
+  source.deleteServiceOrderIds.clear();
   source.deletePushIds.clear();
   source.clearScopes.clear();
 
@@ -165,6 +175,7 @@ export function mergeDirtyBatches(target: DirtyMutationBatch, add: DirtyMutation
   add.developerApiKeys.forEach((v) => target.developerApiKeys.add(v));
   add.pinPocketSubs.forEach((v) => target.pinPocketSubs.add(v));
   add.adminNotificationIds.forEach((v) => target.adminNotificationIds.add(v));
+  add.serviceOrderIds.forEach((v) => target.serviceOrderIds.add(v));
   add.pushSubscriptionIds.forEach((v) => target.pushSubscriptionIds.add(v));
   add.emailLedgerKeys.forEach((v) => target.emailLedgerKeys.add(v));
   if (add.metaDirty) target.metaDirty = true;
@@ -173,6 +184,7 @@ export function mergeDirtyBatches(target: DirtyMutationBatch, add: DirtyMutation
   add.deletePocketKeys.forEach((v) => target.deletePocketKeys.add(v));
   add.deleteUserSubs.forEach((v) => target.deleteUserSubs.add(v));
   add.deleteNotifIds.forEach((v) => target.deleteNotifIds.add(v));
+  add.deleteServiceOrderIds.forEach((v) => target.deleteServiceOrderIds.add(v));
   add.deletePushIds.forEach((v) => target.deletePushIds.add(v));
   add.clearScopes.forEach((v) => target.clearScopes.add(v));
 }
@@ -190,6 +202,7 @@ export function hasDirtyChanges(batch: DirtyMutationBatch): boolean {
     batch.developerApiKeys.size > 0 ||
     batch.pinPocketSubs.size > 0 ||
     batch.adminNotificationIds.size > 0 ||
+    batch.serviceOrderIds.size > 0 ||
     batch.pushSubscriptionIds.size > 0 ||
     batch.emailLedgerKeys.size > 0 ||
     batch.deleteEventIds.size > 0 ||
@@ -197,6 +210,7 @@ export function hasDirtyChanges(batch: DirtyMutationBatch): boolean {
     batch.deletePocketKeys.size > 0 ||
     batch.deleteUserSubs.size > 0 ||
     batch.deleteNotifIds.size > 0 ||
+    batch.deleteServiceOrderIds.size > 0 ||
     batch.deletePushIds.size > 0 ||
     batch.clearScopes.size > 0
   );
@@ -646,6 +660,12 @@ const PG_SCHEMA_STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     data JSONB NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS kra_service_orders (
+    id TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    data JSONB NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_kra_service_orders_created ON kra_service_orders (created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS kra_push_subscriptions (
     id TEXT PRIMARY KEY,
     data JSONB NOT NULL,
@@ -690,6 +710,7 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
     keysRes,
     pocketsRes,
     notifsRes,
+    serviceOrdersRes,
     pushRes,
     ledgerRes,
     metaRes,
@@ -703,6 +724,7 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
     pool.query('SELECT id, data FROM kra_api_keys'),
     pool.query('SELECT user_sub, data FROM kra_pin_pockets ORDER BY saved_at DESC'),
     pool.query('SELECT data FROM kra_admin_notifications ORDER BY created_at DESC LIMIT 300'),
+    pool.query('SELECT data FROM kra_service_orders ORDER BY created_at DESC LIMIT 5000'),
     pool.query('SELECT id, data FROM kra_push_subscriptions'),
     pool.query('SELECT email_key, data FROM kra_email_free_ledger'),
     pool.query('SELECT key, value FROM kra_meta'),
@@ -718,6 +740,7 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
     developerApiKeys: {},
     pinPockets: {},
     adminNotifications: [],
+    serviceOrders: [],
     pushSubscriptions: {},
     emailFreeLedger: {},
   };
@@ -753,6 +776,9 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
   for (const row of notifsRes.rows) {
     if (row?.data) out.adminNotifications!.push(row.data);
   }
+  for (const row of serviceOrdersRes.rows) {
+    if (row?.data) out.serviceOrders!.push(row.data);
+  }
   for (const row of pushRes.rows) {
     if (row?.id && row?.data) out.pushSubscriptions![row.id] = row.data;
   }
@@ -765,6 +791,7 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
     if (row.key === 'deletedActivityKeys' && Array.isArray(row.value)) out.deletedActivityKeys = row.value;
     if (row.key === 'deletedPocketKeys' && Array.isArray(row.value)) out.deletedPocketKeys = row.value;
     if (row.key === 'deletedUserSubs' && Array.isArray(row.value)) out.deletedUserSubs = row.value;
+    if (row.key === 'deletedServiceOrderIds' && Array.isArray(row.value)) out.deletedServiceOrderIds = row.value;
     if (row.key === 'visitorsClearedAt' && typeof row.value === 'string') out.visitorsClearedAt = row.value;
     if (row.key === 'vapidKeys' && row.value) out.vapidKeys = row.value;
     if (row.key === 'featureFlags' && row.value && typeof row.value === 'object') {
@@ -875,6 +902,14 @@ async function persistToPostgres(
   if (dirty.deleteNotifIds.size > 0) {
     await pool.query('DELETE FROM kra_admin_notifications WHERE id = ANY($1::text[])', [
       Array.from(dirty.deleteNotifIds),
+    ]);
+  }
+
+  if (dirty.clearScopes.has('all') || dirty.clearScopes.has('serviceOrders')) {
+    await pool.query('DELETE FROM kra_service_orders');
+  } else if (dirty.deleteServiceOrderIds.size > 0) {
+    await pool.query('DELETE FROM kra_service_orders WHERE id = ANY($1::text[])', [
+      Array.from(dirty.deleteServiceOrderIds),
     ]);
   }
 
@@ -1151,6 +1186,33 @@ async function persistToPostgres(
     }
   }
 
+  const serviceOrderList = full
+    ? db.serviceOrders || []
+    : (db.serviceOrders || []).filter((o) => o?.id && dirty.serviceOrderIds.has(o.id));
+  if (serviceOrderList.length > 0) {
+    const ids: string[] = [];
+    const jsons: string[] = [];
+    const ts: string[] = [];
+    for (const o of serviceOrderList) {
+      if (!o?.id) continue;
+      ids.push(o.id);
+      jsons.push(safeJsonForPg(o));
+      ts.push(safeIsoTs(o.createdAt));
+    }
+    if (ids.length > 0) {
+      await upsertPairsJsonb(
+        pool,
+        `INSERT INTO kra_service_orders (id, data, created_at)
+         SELECT x.id, x.data::jsonb, x.ts::timestamptz
+         FROM UNNEST($1::text[], $2::text[], $3::text[]) AS x(id, data, ts)
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
+        ids,
+        jsons,
+        ts
+      );
+    }
+  }
+
   const pushIds = full
     ? Object.keys(db.pushSubscriptions || {})
     : Array.from(dirty.pushSubscriptionIds);
@@ -1213,6 +1275,7 @@ async function persistToPostgres(
       ['deletedActivityKeys', db.deletedActivityKeys || []],
       ['deletedPocketKeys', db.deletedPocketKeys || []],
       ['deletedUserSubs', db.deletedUserSubs || []],
+      ['deletedServiceOrderIds', db.deletedServiceOrderIds || []],
     ];
     if (db.visitorsClearedAt) {
       metaEntries.push(['visitorsClearedAt', db.visitorsClearedAt]);
@@ -1275,6 +1338,7 @@ function getDirtyShardNames(dirty: DirtyMutationBatch): Array<keyof typeof SHARD
     dirty.licenses.size > 0 ||
     dirty.developerApiKeys.size > 0 ||
     dirty.adminNotificationIds.size > 0 ||
+    dirty.serviceOrderIds.size > 0 ||
     dirty.pinPocketSubs.size > 0 ||
     dirty.pushSubscriptionIds.size > 0 ||
     dirty.emailLedgerKeys.size > 0 ||
@@ -1282,7 +1346,9 @@ function getDirtyShardNames(dirty: DirtyMutationBatch): Array<keyof typeof SHARD
     dirty.deletePocketKeys.size > 0 ||
     dirty.deleteUserSubs.size > 0 ||
     dirty.deleteNotifIds.size > 0 ||
-    dirty.deletePushIds.size > 0
+    dirty.deleteServiceOrderIds.size > 0 ||
+    dirty.deletePushIds.size > 0 ||
+    dirty.clearScopes.has('serviceOrders')
   ) {
     selected.add('core');
   }
@@ -1318,11 +1384,13 @@ function buildShards(db: PersistableDatabase, dirty?: DirtyMutationBatch): Recor
     licenses: db.licenses,
     developerApiKeys: db.developerApiKeys,
     adminNotifications: db.adminNotifications,
+    serviceOrders: db.serviceOrders,
     pinPockets: db.pinPockets,
     deletedEventIds: db.deletedEventIds,
     deletedActivityKeys: db.deletedActivityKeys,
     deletedPocketKeys: db.deletedPocketKeys,
     deletedUserSubs: db.deletedUserSubs,
+    deletedServiceOrderIds: db.deletedServiceOrderIds,
     emailFreeLedger: db.emailFreeLedger,
     visitorsClearedAt: db.visitorsClearedAt,
     vapidKeys: db.vapidKeys,

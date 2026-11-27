@@ -33,8 +33,13 @@ import {
   deleteAdminUserLog,
   clearAdminLogsApi,
   revokeAdminApiKey,
+  deleteAdminServiceOrder,
 } from '../services/authAndBilling';
-import { exportAdminVisitorsToCsv, exportAdminUserLogsToCsv } from '../utils/exportUtils';
+import {
+  exportAdminVisitorsToCsv,
+  exportAdminUserLogsToCsv,
+  exportAdminServiceOrdersToCsv,
+} from '../utils/exportUtils';
 import { VatExemptionChecker } from './VatExemptionChecker';
 import { ImportCertificateChecker } from './ImportCertificateChecker';
 import { TaxStationChecker } from './TaxStationChecker';
@@ -77,6 +82,7 @@ interface AdminDashboardProps {
 type AdminSubTab =
   | 'customers'
   | 'userLogs'
+  | 'serviceOrders'
   | 'activity'
   | 'vatTest'
   | 'importTest'
@@ -87,13 +93,15 @@ type AdminSubTab =
   | 'licenses'
   | 'setup';
 type CustomerFilter = 'all' | 'registered' | 'guest_paid' | 'anonymous';
-type EventCategoryFilter = 'all' | 'checks' | 'auth' | 'payments' | 'visits';
+type EventCategoryFilter = 'all' | 'checks' | 'orders' | 'auth' | 'payments' | 'visits';
+type ServiceOrderSourceFilter = 'all' | 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
 
 type ConfirmDeleteTarget =
   | { kind: 'event'; id: string }
   | { kind: 'userLog'; sub: string; id: string }
+  | { kind: 'serviceOrder'; id: string; label: string }
   | { kind: 'apiKey'; id: string; label: string }
-  | { kind: 'clear'; scope: 'events' | 'userLogs' | 'visitors' | 'all' }
+  | { kind: 'clear'; scope: 'events' | 'userLogs' | 'visitors' | 'serviceOrders' | 'all' }
   | null;
 
 const ADMIN_OVERVIEW_CACHE_KEY = 'kra_admin_overview_cache';
@@ -155,6 +163,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [customerSearch, setCustomerSearch] = useState<string>('');
   const [selectedUserSubForLogs, setSelectedUserSubForLogs] = useState<string>('all');
   const [userLogSearch, setUserLogSearch] = useState<string>('');
+  const [serviceOrderSearch, setServiceOrderSearch] = useState<string>('');
+  const [serviceOrderSourceFilter, setServiceOrderSourceFilter] =
+    useState<ServiceOrderSourceFilter>('all');
   const [confirmTarget, setConfirmTarget] = useState<ConfirmDeleteTarget>(null);
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [testingDb, setTestingDb] = useState<boolean>(false);
@@ -219,6 +230,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       } else if (confirmTarget.kind === 'userLog') {
         await deleteAdminUserLog(confirmTarget.sub, confirmTarget.id);
         setActionBanner({ type: 'success', text: 'User check log permanently deleted by Admin.' });
+      } else if (confirmTarget.kind === 'serviceOrder') {
+        await deleteAdminServiceOrder(confirmTarget.id);
+        setActionBanner({
+          type: 'success',
+          text: `Service order "${confirmTarget.label}" permanently deleted by Admin.`,
+        });
       } else if (confirmTarget.kind === 'apiKey') {
         await revokeAdminApiKey(confirmTarget.id);
         setActionBanner({ type: 'success', text: `Revoked Developer API Key "${confirmTarget.label}".` });
@@ -231,6 +248,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? 'all live system activity events'
             : confirmTarget.scope === 'userLogs'
             ? 'all user check logs'
+            : confirmTarget.scope === 'serviceOrders'
+            ? 'all WhatsApp KRA service orders'
             : 'all visitor records';
         setActionBanner({ type: 'success', text: `Admin deleted ${scopeLabel}.` });
       }
@@ -293,6 +312,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [allUserLogs, selectedUserSubForLogs, userLogSearch]);
 
+  const allServiceOrders = useMemo(
+    () => data?.overview.serviceOrders ?? [],
+    [data?.overview.serviceOrders]
+  );
+
+  const filteredServiceOrders = useMemo(() => {
+    const query = serviceOrderSearch.trim().toLowerCase();
+    return allServiceOrders.filter((o) => {
+      if (serviceOrderSourceFilter !== 'all' && o.source !== serviceOrderSourceFilter) {
+        return false;
+      }
+      if (!query) return true;
+      const serviceNames = (o.services || [])
+        .map((s) => `${s.shortLabel || ''} ${s.title || ''}`)
+        .join(' ')
+        .toLowerCase();
+      return (
+        (o.customerName || '').toLowerCase().includes(query) ||
+        (o.customerEmail || '').toLowerCase().includes(query) ||
+        (o.pin || '').toLowerCase().includes(query) ||
+        (o.idNumber || '').toLowerCase().includes(query) ||
+        (o.taxpayerName || '').toLowerCase().includes(query) ||
+        (o.note || '').toLowerCase().includes(query) ||
+        serviceNames.includes(query)
+      );
+    });
+  }, [allServiceOrders, serviceOrderSourceFilter, serviceOrderSearch]);
+
   const filteredSystemEvents = useMemo(() => {
     const events = data?.overview.systemEvents ?? [];
     const query = eventSearch.trim().toLowerCase();
@@ -311,6 +358,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             'api_check',
           ].includes(ev.action)
         ) {
+          return false;
+        }
+      } else if (eventFilter === 'orders') {
+        if (ev.action !== 'service_order') {
           return false;
         }
       } else if (eventFilter === 'auth') {
@@ -490,11 +541,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <ShoppingBag className="w-3.5 h-3.5 text-[#0BA4DB]" />
               <span>Total Orders</span>
             </div>
-            <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">
+            <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
               {stats.totalOrders}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {stats.paidOrders} paid • {stats.pendingOrders} pending
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {stats.paidOrders} paid • {stats.pendingOrders} pending •{' '}
+              {stats.totalServiceOrders ?? allServiceOrders.length} WhatsApp orders
             </div>
           </div>
 
@@ -552,11 +604,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="text-red-800 dark:text-red-200">
             <strong>Confirm Permanent Deletion:</strong>{' '}
             {confirmTarget.scope === 'all'
-              ? 'This will permanently delete all live events, all user check logs, and all visitor records.'
+              ? 'This will permanently delete all live events, all user check logs, all service orders, and all visitor records.'
               : confirmTarget.scope === 'events'
               ? 'This will permanently delete all live system events.'
               : confirmTarget.scope === 'userLogs'
               ? 'This will permanently delete all user KRA check logs.'
+              : confirmTarget.scope === 'serviceOrders'
+              ? 'This will permanently delete all recorded WhatsApp KRA service orders.'
               : 'This will permanently delete all customer & visitor analytics records.'}
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -604,6 +658,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {(
           [
             { id: 'activity', label: `All Logs & Records (${data?.overview.systemEvents?.length ?? 0})` },
+            { id: 'serviceOrders', label: `Service Orders (${allServiceOrders.length})` },
             { id: 'userLogs', label: `Check Findings (${allUserLogs.length})` },
             { id: 'customers', label: `All Customers (${data?.overview.visitors?.length ?? 0})` },
             {
@@ -724,6 +779,206 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onNotify={(toast) => onNotify?.(toast)}
           onOpenServices={onOpenServices}
         />
+      )}
+
+      {/* WhatsApp KRA Service Orders Table */}
+      {subTab === 'serviceOrders' && (
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Orders' },
+                  { id: 'post_verify', label: 'After PIN Verify' },
+                  { id: 'invalid_pin_prompt', label: 'Invalid PIN Prompt' },
+                  { id: 'services_portal', label: 'Services Portal' },
+                ] as { id: ServiceOrderSourceFilter; label: string }[]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setServiceOrderSourceFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    serviceOrderSourceFilter === f.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[190px] md:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={serviceOrderSearch}
+                  onChange={(e) => setServiceOrderSearch(e.target.value)}
+                  placeholder="Search customer, PIN, ID, service..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => exportAdminServiceOrdersToCsv(filteredServiceOrders)}
+                disabled={!filteredServiceOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmTarget({ kind: 'clear', scope: 'serviceOrders' })}
+                disabled={!allServiceOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear All</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredServiceOrders.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No WhatsApp KRA service orders recorded yet. Every order forwarded from PIN verification, invalid PIN prompts, or the Services Portal appears here.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">Time</th>
+                    <th className="p-3">Customer</th>
+                    <th className="p-3">PIN / ID</th>
+                    <th className="p-3">Ordered Services</th>
+                    <th className="p-3">Total</th>
+                    <th className="p-3">Source</th>
+                    <th className="p-3">Instructions / Note</th>
+                    <th className="p-3 text-right">Admin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredServiceOrders.map((order) => {
+                    const isConfirming =
+                      confirmTarget?.kind === 'serviceOrder' && confirmTarget.id === order.id;
+                    const sourceLabel =
+                      order.source === 'invalid_pin_prompt'
+                        ? 'Invalid PIN'
+                        : order.source === 'post_verify'
+                        ? 'After Verify'
+                        : 'Portal';
+                    const orderLabel =
+                      order.pin || order.idNumber || order.customerEmail || order.customerName;
+                    return (
+                      <tr key={order.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                          {new Date(order.createdAt).toLocaleString()}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {order.customerName || 'Customer'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {order.customerEmail || order.visitorId.slice(0, 16)}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-mono font-bold text-[#F6821F] whitespace-nowrap">
+                            {order.pin || order.idNumber || '—'}
+                          </div>
+                          {order.taxpayerName && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 max-w-[160px] truncate">
+                              {order.taxpayerName}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          {order.services && order.services.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {order.services.map((svc, idx) => (
+                                <div key={`${order.id}-svc-${idx}`} className="text-slate-800 dark:text-slate-200">
+                                  <span className="font-semibold">{svc.shortLabel || svc.title}</span>{' '}
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    (KES {svc.priceAmount})
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">General KRA Assistance</span>
+                          )}
+                        </td>
+                        <td className="p-3 font-mono font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap tabular-nums">
+                          KES {order.totalKes.toLocaleString()}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                              order.source === 'invalid_pin_prompt'
+                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                : order.source === 'post_verify'
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {sourceLabel}
+                          </span>
+                        </td>
+                        <td
+                          className="p-3 text-slate-700 dark:text-slate-300 max-w-[220px] truncate"
+                          title={order.note || ''}
+                        >
+                          {order.note || '—'}
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={executeConfirmedAction}
+                                className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {busyAction ? '...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmTarget(null)}
+                                className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-semibold cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmTarget({
+                                  kind: 'serviceOrder',
+                                  id: order.id,
+                                  label: orderLabel,
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                              title="Delete service order permanently"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Per-User Check Logs Table */}
@@ -1035,6 +1290,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 [
                   { id: 'all', label: 'All Records' },
                   { id: 'checks', label: 'KRA Checks' },
+                  { id: 'orders', label: 'Service Orders' },
                   { id: 'auth', label: 'Logins & Logouts' },
                   { id: 'payments', label: 'Payments & API Keys' },
                   { id: 'visits', label: 'Visits' },

@@ -58,6 +58,9 @@ import {
   deleteSystemEventById,
   deleteUserActivityLog,
   clearAdminLogs,
+  recordServiceOrder,
+  deleteServiceOrderById,
+  ServiceOrderLineItem,
   upsertPushSubscription,
   removePushSubscriptionByEndpoint,
   isCloudPersistenceConfigured,
@@ -1710,11 +1713,96 @@ app.post('/api/admin/logs/clear', async (req, res) => {
   }
 
   const scope = req.body?.scope;
-  if (!['events', 'userLogs', 'visitors', 'all'].includes(scope)) {
+  if (!['events', 'userLogs', 'visitors', 'serviceOrders', 'all'].includes(scope)) {
     return res.status(400).json({ error: 'INVALID_SCOPE', message: 'Invalid log clear scope.' });
   }
 
   clearAdminLogs(scope);
+  await flushPersistence();
+  return res.json({ ok: true });
+});
+
+app.post('/api/services/order', async (req, res) => {
+  await ensureStoreHydrated();
+  const session = extractSessionFromRequest(req);
+  const user = session ? hydrateUserFromSession(session) : null;
+  const visitorId = resolveVisitorId(req);
+  const ip = extractClientIp(req);
+  const ua = simplifyUserAgent((req.headers['user-agent'] as string | undefined) || '');
+
+  const rawSource = String(req.body?.source || '').trim();
+  const source: 'post_verify' | 'invalid_pin_prompt' | 'services_portal' =
+    rawSource === 'post_verify' || rawSource === 'invalid_pin_prompt' || rawSource === 'services_portal'
+      ? rawSource
+      : 'services_portal';
+
+  const rawServices = Array.isArray(req.body?.services) ? req.body.services : [];
+  const cleanServices: ServiceOrderLineItem[] = rawServices
+    .slice(0, 20)
+    .filter((s: any) => s && typeof s === 'object')
+    .map((s: any) => ({
+      id: String(s.id || 'kra-service').trim().slice(0, 64),
+      title: String(s.title || s.shortLabel || 'KRA e-Service').trim().slice(0, 160),
+      shortLabel: s.shortLabel ? String(s.shortLabel).trim().slice(0, 80) : undefined,
+      priceAmount: Math.max(0, Math.round(Number(s.priceAmount) || 0)),
+    }))
+    .filter((s: ServiceOrderLineItem) => s.title.length > 0);
+
+  const cleanPin = typeof req.body?.pin === 'string' ? req.body.pin.trim().toUpperCase().slice(0, 16) : '';
+  const cleanTaxpayerName =
+    typeof req.body?.taxpayerName === 'string' ? req.body.taxpayerName.trim().slice(0, 140) : '';
+  const cleanIdNumber =
+    typeof req.body?.idNumber === 'string' ? req.body.idNumber.trim().slice(0, 32) : '';
+  const cleanNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
+
+  if (cleanServices.length === 0 && !cleanPin && !cleanIdNumber && !cleanNote) {
+    return res.status(400).json({
+      error: 'EMPTY_ORDER',
+      message: 'Please select a service or enter your details before forwarding.',
+    });
+  }
+
+  const totalKes = cleanServices.reduce((sum, s) => sum + s.priceAmount, 0);
+  const { order } = recordServiceOrder({
+    visitorId,
+    user,
+    pin: cleanPin || undefined,
+    taxpayerName: cleanTaxpayerName || undefined,
+    idNumber: cleanIdNumber || undefined,
+    services: cleanServices,
+    totalKes,
+    note: cleanNote || undefined,
+    source,
+    ip,
+    deviceType: ua.deviceType,
+  });
+
+  const summaryNames =
+    order.services.length > 0
+      ? order.services.map((s) => s.shortLabel || s.title).join(', ')
+      : 'General KRA Assistance';
+
+  trackCustomerFromRequest(req, {
+    user,
+    action: 'service_order',
+    input: order.pin || order.idNumber || undefined,
+    status: `KES ${order.totalKes}`,
+    detail: `${summaryNames} [${order.source}]`,
+  });
+
+  await flushPersistence();
+  return res.json({ ok: true, orderId: order.id });
+});
+
+app.delete('/api/admin/service-orders/:id', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  deleteServiceOrderById(decodeURIComponent(req.params.id));
   await flushPersistence();
   return res.json({ ok: true });
 });

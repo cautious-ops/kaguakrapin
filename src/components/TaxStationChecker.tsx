@@ -35,6 +35,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import type { VerifiedOrderContext } from '../data/kraServices';
 
 interface TaxStationCheckerProps {
@@ -98,6 +99,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerNewPin, setOfferNewPin] = useState<boolean>(false);
   const [result, setResult] = useState<TaxStationResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -108,10 +110,12 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
   ) => {
     const cleanPin = rawPin.trim().toUpperCase();
     if (!cleanPin) {
+      setOfferNewPin(false);
       setError('Please enter an 11-character KRA PIN number.');
       return;
     }
     if (!KRA_PIN_REGEX.test(cleanPin)) {
+      setOfferNewPin(true);
       setError('Enter a valid 11-character KRA PIN (e.g. A744610021G or P318295670X).');
       return;
     }
@@ -120,6 +124,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
     setKraPin(cleanPin);
     setLoading(true);
     setError(null);
+    setOfferNewPin(false);
     setResult(null);
 
     try {
@@ -169,6 +174,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
       });
     } catch (err: any) {
       if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED') {
+        setOfferNewPin(false);
         onRequireAuth();
         onNotify({
           type: 'warning',
@@ -179,6 +185,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
       }
 
       if (err instanceof KraPaymentRequiredError || err?.code === 'PAYMENT_REQUIRED') {
+        setOfferNewPin(false);
         onRequirePayment(err.credits);
         onNotify({
           type: 'warning',
@@ -189,6 +196,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
       }
 
       const message = err?.message || 'Error fetching KRA Tax Station.';
+      setOfferNewPin(true);
       setError(message);
       onLogActivity({
         mode: 'tax-station',
@@ -217,6 +225,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
     setKraPin('');
     setResult(null);
     setError(null);
+    setOfferNewPin(false);
     inputRef.current?.focus();
   };
 
@@ -488,6 +497,14 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
               </div>
             </div>
           )}
+
+          {error && !loading && offerNewPin && (
+            <InvalidPinNewPinPrompt
+              checkedPin={kraPin}
+              reason={error}
+              onOpenAllServices={onOpenServices}
+            />
+          )}
         </div>
       </div>
 
@@ -661,7 +678,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
                 </div>
               )}
 
-              {pinLooksValid && (
+              {isResultValid && pinLooksValid && (
                 <PostVerifyKraServices
                   context={{
                     pin: activePin,
@@ -673,6 +690,14 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
                 />
               )}
             </div>
+          )}
+
+          {!isResultValid && (
+            <InvalidPinNewPinPrompt
+              checkedPin={activePin || kraPin}
+              reason={result.Message}
+              onOpenAllServices={onOpenServices}
+            />
           )}
 
           {/* Admin Pre-Live API Diagnostics & Raw JSON Inspector */}

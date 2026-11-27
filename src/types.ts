@@ -72,7 +72,8 @@ export interface AdminNotificationRecord {
     | 'pocket_check'
     | 'payment'
     | 'api_key'
-    | 'api_check';
+    | 'api_check'
+    | 'service_order';
   title: string;
   message: string;
   actorName?: string;
@@ -82,6 +83,32 @@ export interface AdminNotificationRecord {
   status?: string;
   createdAt: string;
   read: boolean;
+}
+
+export interface ServiceOrderLineItem {
+  id: string;
+  title: string;
+  shortLabel?: string;
+  priceAmount: number;
+}
+
+export interface ServiceOrderRecord {
+  id: string;
+  visitorId: string;
+  userSub?: string;
+  customerName?: string;
+  customerEmail?: string;
+  pin?: string;
+  taxpayerName?: string;
+  idNumber?: string;
+  services: ServiceOrderLineItem[];
+  totalKes: number;
+  note?: string;
+  source: 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
+  status: 'forwarded_whatsapp';
+  ip?: string;
+  deviceType?: 'mobile' | 'desktop' | 'pwa';
+  createdAt: string;
 }
 
 export interface PaymentTransaction {
@@ -170,6 +197,7 @@ export interface SystemEventRecord {
     | 'payment'
     | 'api_key'
     | 'api_check'
+    | 'service_order'
     | 'auth_prompt'
     | 'payment_prompt';
   input?: string;
@@ -256,6 +284,7 @@ export interface AdminOverviewResponse {
       totalLicenses: number;
       activeApiKeys?: number;
       unreadNotifications?: number;
+      totalServiceOrders?: number;
     };
     cloudPersistenceEnabled?: boolean;
     databaseBackend?: DatabaseBackendInfo;
@@ -266,6 +295,7 @@ export interface AdminOverviewResponse {
     systemEvents: SystemEventRecord[];
     userActivityLogs?: AdminUserActivityLog[];
     orders: PaymentTransaction[];
+    serviceOrders?: ServiceOrderRecord[];
     licenses: SiteLicenseRecord[];
     developerApiKeys?: DeveloperApiKeyRecord[];
   };

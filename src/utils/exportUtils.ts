@@ -210,3 +210,71 @@ export function exportAdminUserLogsToCsv(
   URL.revokeObjectURL(url);
 }
 
+export function exportAdminServiceOrdersToCsv(
+  orders: Array<{
+    id: string;
+    customerName: string;
+    customerEmail?: string;
+    pin?: string;
+    taxpayerName?: string;
+    idNumber?: string;
+    services: Array<{ title: string; shortLabel?: string; priceAmount: number }>;
+    totalKes: number;
+    note?: string;
+    source: string;
+    status: string;
+    deviceType?: string;
+    ip?: string;
+    createdAt: string;
+  }>
+): void {
+  const headers = [
+    'Order ID',
+    'Timestamp',
+    'Customer Name',
+    'Customer Email',
+    'KRA PIN',
+    'Taxpayer Name',
+    'ID / Reg No',
+    'Ordered Services',
+    'Total (KES)',
+    'Instructions / Note',
+    'Source',
+    'Status',
+    'Device',
+    'IP Address',
+  ];
+
+  const rows = orders.map((o) => [
+    o.id,
+    o.createdAt,
+    o.customerName || 'Customer',
+    o.customerEmail || '',
+    o.pin || '',
+    o.taxpayerName || '',
+    o.idNumber || '',
+    (o.services || []).map((s) => `${s.shortLabel || s.title} (KES ${s.priceAmount})`).join('; '),
+    o.totalKes,
+    o.note || '',
+    o.source,
+    o.status,
+    o.deviceType || '',
+    o.ip || '',
+  ]);
+
+  const csvContent = [
+    headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(','),
+    ...rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')),
+  ].join('\r\n');
+
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', `KRA_Service_Orders_${Date.now()}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

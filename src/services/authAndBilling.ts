@@ -11,9 +11,11 @@ import {
   PaymentTransaction,
   PublicAuthConfig,
   SavedPinRecord,
+  ServiceOrderLineItem,
   SiteLicenseRecord,
   TaxpayerType,
 } from '../types';
+import type { KraServiceOrderSource } from '../data/kraServices';
 
 const SESSION_TOKEN_KEY = 'kra_checker_session_token';
 const CACHED_USER_KEY = 'kra_checker_cached_user';
@@ -684,7 +686,7 @@ export async function deleteAdminUserLog(sub: string, id: string): Promise<void>
 }
 
 export async function clearAdminLogsApi(
-  scope: 'events' | 'userLogs' | 'visitors' | 'all'
+  scope: 'events' | 'userLogs' | 'visitors' | 'serviceOrders' | 'all'
 ): Promise<void> {
   const res = await fetch('/api/admin/logs/clear', {
     method: 'POST',
@@ -697,6 +699,42 @@ export async function clearAdminLogsApi(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message || 'Failed to delete logs.');
+}
+
+export async function recordKraServiceOrder(payload: {
+  services: ServiceOrderLineItem[];
+  source: KraServiceOrderSource;
+  pin?: string;
+  taxpayerName?: string;
+  idNumber?: string;
+  note?: string;
+}): Promise<{ ok: boolean; orderId?: string }> {
+  try {
+    const res = await fetch('/api/services/order', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      credentials: 'include',
+      keepalive: true,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return { ok: false };
+    return await res.json().catch(() => ({ ok: true }));
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function deleteAdminServiceOrder(id: string): Promise<void> {
+  const res = await fetch(`/api/admin/service-orders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { ...getAuthHeaders() },
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || 'Failed to delete service order.');
 }
 
 export async function revokeAdminApiKey(id: string): Promise<void> {

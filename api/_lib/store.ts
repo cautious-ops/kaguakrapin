@@ -175,7 +175,8 @@ export interface AdminNotificationRecord {
     | 'pocket_check'
     | 'payment'
     | 'api_key'
-    | 'api_check';
+    | 'api_check'
+    | 'service_order';
   title: string;
   message: string;
   actorName?: string;
@@ -185,6 +186,32 @@ export interface AdminNotificationRecord {
   status?: string;
   createdAt: string;
   read: boolean;
+}
+
+export interface ServiceOrderLineItem {
+  id: string;
+  title: string;
+  shortLabel?: string;
+  priceAmount: number;
+}
+
+export interface ServiceOrderRecord {
+  id: string;
+  visitorId: string;
+  userSub?: string;
+  customerName?: string;
+  customerEmail?: string;
+  pin?: string;
+  taxpayerName?: string;
+  idNumber?: string;
+  services: ServiceOrderLineItem[];
+  totalKes: number;
+  note?: string;
+  source: 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
+  status: 'forwarded_whatsapp';
+  ip?: string;
+  deviceType?: 'mobile' | 'desktop' | 'pwa';
+  createdAt: string;
 }
 
 export interface SavedPinRecord {
@@ -216,6 +243,7 @@ export interface AccountActivityRecord {
 export const MAX_SYSTEM_EVENTS = 50000;
 export const MAX_VISITORS = 10000;
 export const MAX_ADMIN_NOTIFICATIONS = 300;
+export const MAX_SERVICE_ORDERS = 5000;
 
 export interface VisitorRecord {
   visitorId: string;
@@ -262,7 +290,8 @@ export interface SystemEventRecord {
     | 'api_key'
     | 'api_check'
     | 'auth_prompt'
-    | 'payment_prompt';
+    | 'payment_prompt'
+    | 'service_order';
   input?: string;
   status?: string;
   detail?: string;
@@ -308,6 +337,7 @@ interface DatabaseSchema {
   licenses: Record<string, SiteLicenseRecord>;
   developerApiKeys: Record<string, DeveloperApiKeyRecord>;
   adminNotifications: AdminNotificationRecord[];
+  serviceOrders: ServiceOrderRecord[];
   pinPockets: Record<string, SavedPinRecord[]>;
   activityLogs: Record<string, AccountActivityRecord[]>;
   visitors: Record<string, VisitorRecord>;
@@ -316,6 +346,7 @@ interface DatabaseSchema {
   deletedActivityKeys: string[];
   deletedPocketKeys?: string[];
   deletedUserSubs?: string[];
+  deletedServiceOrderIds?: string[];
   emailFreeLedger?: Record<string, EmailFreeLedgerRecord>;
   visitorsClearedAt?: string;
   vapidKeys?: VapidKeysRecord;
@@ -349,6 +380,7 @@ let db: DatabaseSchema = {
   licenses: {},
   developerApiKeys: {},
   adminNotifications: [],
+  serviceOrders: [],
   pinPockets: {},
   activityLogs: {},
   visitors: {},
@@ -357,6 +389,7 @@ let db: DatabaseSchema = {
   deletedActivityKeys: [],
   deletedPocketKeys: [],
   deletedUserSubs: [],
+  deletedServiceOrderIds: [],
   emailFreeLedger: {},
   pushSubscriptions: {},
 };
@@ -418,6 +451,7 @@ function loadDbFromDisk(): void {
         licenses: parsed.licenses || {},
         developerApiKeys: parsed.developerApiKeys || {},
         adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
+        serviceOrders: Array.isArray(parsed.serviceOrders) ? parsed.serviceOrders : [],
         pinPockets: parsed.pinPockets || {},
         activityLogs: parsed.activityLogs || {},
         visitors: parsed.visitors || {},
@@ -426,6 +460,7 @@ function loadDbFromDisk(): void {
         deletedActivityKeys: Array.isArray(parsed.deletedActivityKeys) ? parsed.deletedActivityKeys : [],
         deletedPocketKeys: Array.isArray(parsed.deletedPocketKeys) ? parsed.deletedPocketKeys : [],
         deletedUserSubs: Array.isArray(parsed.deletedUserSubs) ? parsed.deletedUserSubs : [],
+        deletedServiceOrderIds: Array.isArray(parsed.deletedServiceOrderIds) ? parsed.deletedServiceOrderIds : [],
         emailFreeLedger: parsed.emailFreeLedger || {},
         visitorsClearedAt: typeof parsed.visitorsClearedAt === 'string' ? parsed.visitorsClearedAt : undefined,
         vapidKeys: parsed.vapidKeys,
@@ -444,6 +479,7 @@ function loadDbFromDisk(): void {
         licenses: {},
         developerApiKeys: {},
         adminNotifications: [],
+        serviceOrders: [],
         pinPockets: {},
         activityLogs: {},
         visitors: {},
@@ -452,6 +488,7 @@ function loadDbFromDisk(): void {
         deletedActivityKeys: [],
         deletedPocketKeys: [],
         deletedUserSubs: [],
+        deletedServiceOrderIds: [],
         emailFreeLedger: {},
         pushSubscriptions: {},
       };
@@ -503,10 +540,18 @@ function mergeCloudDb(cloud: Partial<DatabaseSchema>): void {
     const mergedDeletedSubs = new Set([...(db.deletedUserSubs || []), ...cloud.deletedUserSubs]);
     db.deletedUserSubs = Array.from(mergedDeletedSubs).slice(-5000);
   }
+  if (Array.isArray(cloud.deletedServiceOrderIds)) {
+    const mergedDeletedOrders = new Set([
+      ...(db.deletedServiceOrderIds || []),
+      ...cloud.deletedServiceOrderIds,
+    ]);
+    db.deletedServiceOrderIds = Array.from(mergedDeletedOrders).slice(-5000);
+  }
   const deletedEventSet = new Set(db.deletedEventIds || []);
   const deletedActivitySet = new Set(db.deletedActivityKeys || []);
   const deletedPocketSet = new Set(db.deletedPocketKeys || []);
   const deletedUserSubSet = new Set(db.deletedUserSubs || []);
+  const deletedServiceOrderSet = new Set(db.deletedServiceOrderIds || []);
 
   if (cloud.emailFreeLedger) {
     db.emailFreeLedger = db.emailFreeLedger || {};
@@ -593,6 +638,17 @@ function mergeCloudDb(cloud: Partial<DatabaseSchema>): void {
     db.adminNotifications = Array.from(byId.values())
       .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
       .slice(0, MAX_ADMIN_NOTIFICATIONS);
+  }
+  if (Array.isArray(cloud.serviceOrders)) {
+    const byId = new Map<string, ServiceOrderRecord>();
+    for (const o of [...(db.serviceOrders || []), ...cloud.serviceOrders]) {
+      if (o?.id && !deletedServiceOrderSet.has(o.id) && !byId.has(o.id)) {
+        byId.set(o.id, o);
+      }
+    }
+    db.serviceOrders = Array.from(byId.values())
+      .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+      .slice(0, MAX_SERVICE_ORDERS);
   }
   if (cloud.visitorsClearedAt) {
     const curClearedMs = db.visitorsClearedAt ? Date.parse(db.visitorsClearedAt) : 0;
@@ -751,6 +807,7 @@ export async function ensureStoreHydrated(force = false): Promise<void> {
         Object.keys(db.users).length > 0 ||
         Object.keys(db.visitors).length > 0 ||
         db.systemEvents.length > 0 ||
+        (db.serviceOrders || []).length > 0 ||
         Object.keys(db.activityLogs).length > 0;
 
       const { data: cloudData } = await loadCloudDatabase();
@@ -759,6 +816,7 @@ export async function ensureStoreHydrated(force = false): Promise<void> {
           Object.keys(cloudData.users || {}).length === 0 &&
           Object.keys(cloudData.visitors || {}).length === 0 &&
           (cloudData.systemEvents || []).length === 0 &&
+          (cloudData.serviceOrders || []).length === 0 &&
           Object.keys(cloudData.activityLogs || {}).length === 0;
 
         mergeCloudDb(cloudData);
@@ -2228,9 +2286,116 @@ export function deleteUserActivityLog(sub: string, id: string): boolean {
   return next.length < cur.length;
 }
 
-export function clearAdminLogs(scope: 'events' | 'userLogs' | 'visitors' | 'all'): void {
+export function recordServiceOrder(params: {
+  visitorId: string;
+  user?: Pick<UserRecord, 'sub' | 'email' | 'name' | 'isGuest'> | null;
+  pin?: string;
+  taxpayerName?: string;
+  idNumber?: string;
+  services: ServiceOrderLineItem[];
+  totalKes: number;
+  note?: string;
+  source: ServiceOrderRecord['source'];
+  ip?: string;
+  deviceType?: 'mobile' | 'desktop' | 'pwa';
+}): { order: ServiceOrderRecord; notification: AdminNotificationRecord } {
+  const nowIso = new Date().toISOString();
+  const cleanVid = (params.visitorId || '').trim() || `anon:${crypto.randomBytes(6).toString('hex')}`;
+  const cleanPin = (params.pin || '').trim().toUpperCase().slice(0, 16) || undefined;
+  const cleanId = (params.idNumber || '').trim().slice(0, 32) || undefined;
+  const cleanTaxpayerName = (params.taxpayerName || '').trim().slice(0, 140) || undefined;
+  const cleanNote = (params.note || '').trim().slice(0, 500) || undefined;
+
+  const cleanServices: ServiceOrderLineItem[] = (Array.isArray(params.services) ? params.services : [])
+    .slice(0, 20)
+    .map((s) => ({
+      id: String(s?.id || 'kra-service').trim().slice(0, 64),
+      title: String(s?.title || s?.shortLabel || 'KRA e-Service').trim().slice(0, 160),
+      shortLabel: s?.shortLabel ? String(s.shortLabel).trim().slice(0, 80) : undefined,
+      priceAmount: Math.max(0, Math.round(Number(s?.priceAmount) || 0)),
+    }));
+
+  const computedTotal =
+    cleanServices.length > 0
+      ? cleanServices.reduce((sum, s) => sum + s.priceAmount, 0)
+      : Math.max(0, Math.round(Number(params.totalKes) || 0));
+
+  const order: ServiceOrderRecord = {
+    id: `svc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    visitorId: cleanVid,
+    userSub: params.user?.sub,
+    customerName: params.user?.name || cleanTaxpayerName || 'Customer',
+    customerEmail: params.user?.email,
+    pin: cleanPin,
+    taxpayerName: cleanTaxpayerName,
+    idNumber: cleanId,
+    services: cleanServices,
+    totalKes: computedTotal,
+    note: cleanNote,
+    source: params.source,
+    status: 'forwarded_whatsapp',
+    ip: params.ip,
+    deviceType: params.deviceType || 'desktop',
+    createdAt: nowIso,
+  };
+
+  db.serviceOrders = [order, ...(db.serviceOrders || [])].slice(0, MAX_SERVICE_ORDERS);
+  void schedulePersist((d) => {
+    d.serviceOrderIds.add(order.id);
+  });
+
+  const serviceSummary =
+    cleanServices.length > 0
+      ? cleanServices.map((s) => s.shortLabel || s.title).join(', ')
+      : 'General KRA Service Assistance';
+
+  const sourceLabel =
+    order.source === 'invalid_pin_prompt'
+      ? 'Invalid PIN Prompt'
+      : order.source === 'post_verify'
+      ? 'After PIN Verify'
+      : 'Services Portal';
+
+  const actorLabel = order.customerEmail || order.customerName || 'Visitor';
+  const targetLabel = cleanPin || cleanId || 'No PIN';
+
+  const notification = recordAdminNotification({
+    type: 'service_order',
+    title:
+      order.source === 'invalid_pin_prompt'
+        ? 'New KRA PIN Order (WhatsApp)'
+        : 'KRA Service Order (WhatsApp)',
+    message: `${actorLabel} ordered ${serviceSummary} (${targetLabel}) · KES ${computedTotal.toLocaleString()} [${sourceLabel}]`,
+    actorName: order.customerName,
+    actorEmail: order.customerEmail,
+    actorSub: order.userSub,
+    input: cleanPin || cleanId,
+    status: `KES ${computedTotal}`,
+  });
+
+  return { order, notification };
+}
+
+export function deleteServiceOrderById(id: string): boolean {
+  const cleanId = (id || '').trim();
+  if (!cleanId) return false;
+  const deletedSet = new Set(db.deletedServiceOrderIds || []);
+  deletedSet.add(cleanId);
+  db.deletedServiceOrderIds = Array.from(deletedSet).slice(-5000);
+
+  const beforeLen = (db.serviceOrders || []).length;
+  db.serviceOrders = (db.serviceOrders || []).filter((o) => o.id !== cleanId);
+  void schedulePersist((d) => {
+    d.deleteServiceOrderIds.add(cleanId);
+    d.metaDirty = true;
+  });
+  return db.serviceOrders.length < beforeLen;
+}
+
+export function clearAdminLogs(scope: 'events' | 'userLogs' | 'visitors' | 'serviceOrders' | 'all'): void {
   const deletedEvSet = new Set(db.deletedEventIds || []);
   const deletedActSet = new Set(db.deletedActivityKeys || []);
+  const deletedOrderSet = new Set(db.deletedServiceOrderIds || []);
 
   if (scope === 'events' || scope === 'all') {
     for (const ev of db.systemEvents) {
@@ -2256,8 +2421,16 @@ export function clearAdminLogs(scope: 'events' | 'userLogs' | 'visitors' | 'all'
     db.visitorsClearedAt = new Date().toISOString();
   }
 
+  if (scope === 'serviceOrders' || scope === 'all') {
+    for (const o of db.serviceOrders || []) {
+      if (o?.id) deletedOrderSet.add(o.id);
+    }
+    db.serviceOrders = [];
+  }
+
   db.deletedEventIds = Array.from(deletedEvSet).slice(-5000);
   db.deletedActivityKeys = Array.from(deletedActSet).slice(-5000);
+  db.deletedServiceOrderIds = Array.from(deletedOrderSet).slice(-5000);
   void schedulePersist((d) => {
     d.clearScopes.add(scope);
     d.metaDirty = true;
@@ -2496,6 +2669,11 @@ export function getAdminOverviewData() {
   const pendingOrders = orders.filter((o) => o.status === 'pending');
   const failedOrders = orders.filter((o) => o.status === 'failed');
 
+  const deletedServiceOrderSet = new Set(db.deletedServiceOrderIds || []);
+  const serviceOrders = (db.serviceOrders || [])
+    .filter((o) => o?.id && !deletedServiceOrderSet.has(o.id))
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+
   return {
     stats: {
       totalUsers: users.length,
@@ -2516,6 +2694,7 @@ export function getAdminOverviewData() {
         (k) => k.status === 'active' && Date.parse(k.expiresAt) > Date.now()
       ).length,
       unreadNotifications: (db.adminNotifications || []).filter((n) => !n.read).length,
+      totalServiceOrders: serviceOrders.length,
     },
     cloudPersistenceEnabled: isCloudPersistenceConfigured(),
     databaseBackend: getDatabaseBackendInfo(),
@@ -2526,6 +2705,7 @@ export function getAdminOverviewData() {
     systemEvents: finalEvents,
     userActivityLogs,
     orders,
+    serviceOrders,
     licenses,
     developerApiKeys,
   };
