@@ -869,9 +869,18 @@ export function getFeatureFlags(): {
   updatedAt?: string;
   updatedBy?: string;
 } {
-  const envVat = (process.env.VAT_EXEMPTION_LIVE || '').trim().toLowerCase() === 'true';
-  const envImport = (process.env.IMPORT_CERTIFICATE_LIVE || '').trim().toLowerCase() === 'true';
-  const envStation = (process.env.TAX_STATION_LIVE || '').trim().toLowerCase() === 'true';
+  const envVat =
+    (process.env.KRA_VAT_EXEMPTION_GO_LIVE || process.env.VAT_EXEMPTION_LIVE || '')
+      .trim()
+      .toLowerCase() === 'true';
+  const envImport =
+    (process.env.KRA_IMPORT_CERT_GO_LIVE || process.env.IMPORT_CERTIFICATE_LIVE || '')
+      .trim()
+      .toLowerCase() === 'true';
+  const envStation =
+    (process.env.KRA_TAX_STATION_GO_LIVE || process.env.TAX_STATION_LIVE || '')
+      .trim()
+      .toLowerCase() === 'true';
   return {
     vatExemptionLive:
       typeof db.featureFlags?.vatExemptionLive === 'boolean'

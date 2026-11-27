@@ -94,21 +94,27 @@ KRA_ID_CONSUMER_KEY=""
 KRA_ID_CONSUMER_SECRET=""
 KRA_PIN_CONSUMER_KEY=""
 KRA_PIN_CONSUMER_SECRET=""
-KRA_VAT_CONSUMER_KEY=""
-KRA_VAT_CONSUMER_SECRET=""
-KRA_SANDBOX_VAT_CONSUMER_KEY=""
-KRA_SANDBOX_VAT_CONSUMER_SECRET=""
-VAT_EXEMPTION_LIVE="false"
-KRA_IMPORT_CONSUMER_KEY=""
-KRA_IMPORT_CONSUMER_SECRET=""
-KRA_SANDBOX_IMPORT_CONSUMER_KEY=""
-KRA_SANDBOX_IMPORT_CONSUMER_SECRET=""
-IMPORT_CERTIFICATE_LIVE="false"
-KRA_STATION_CONSUMER_KEY=""
-KRA_STATION_CONSUMER_SECRET=""
-KRA_SANDBOX_STATION_CONSUMER_KEY=""
-KRA_SANDBOX_STATION_CONSUMER_SECRET=""
-TAX_STATION_LIVE="false"
+
+# API 1: VAT Exemption Certificate Checker (/checker/v1/vatexemption)
+KRA_VAT_EXEMPTION_PROD_CONSUMER_KEY=""
+KRA_VAT_EXEMPTION_PROD_CONSUMER_SECRET=""
+KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_KEY=""
+KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_SECRET=""
+KRA_VAT_EXEMPTION_GO_LIVE="false"
+
+# API 2: Import Certificate Checker by PIN (/cbc/checker/v1/importcertificate/pin)
+KRA_IMPORT_CERT_PROD_CONSUMER_KEY=""
+KRA_IMPORT_CERT_PROD_CONSUMER_SECRET=""
+KRA_IMPORT_CERT_SANDBOX_CONSUMER_KEY=""
+KRA_IMPORT_CERT_SANDBOX_CONSUMER_SECRET=""
+KRA_IMPORT_CERT_GO_LIVE="false"
+
+# API 3: Know KRA Tax Service Office / Station (/dtd/checker/v1/station)
+KRA_TAX_STATION_PROD_CONSUMER_KEY=""
+KRA_TAX_STATION_PROD_CONSUMER_SECRET=""
+KRA_TAX_STATION_SANDBOX_CONSUMER_KEY=""
+KRA_TAX_STATION_SANDBOX_CONSUMER_SECRET=""
+KRA_TAX_STATION_GO_LIVE="false"
 
 # 4. External System Developer API Keys (Comma-separated keys for external systems)
 DEVELOPER_API_KEYS=""
@@ -279,17 +285,17 @@ BLOB_READ_WRITE_TOKEN=""
                   <StatusRow label="KRA ID & PIN Keys" envName="KRA_ID / KRA_PIN" ok={setup?.kraKeysSaved} />
                   <StatusRow
                     label="KRA VAT Exemption Keys"
-                    envName="KRA_VAT / KRA_SANDBOX_VAT"
+                    envName="KRA_VAT_EXEMPTION_PROD / _SANDBOX"
                     ok={setup?.vatKeysSaved}
                   />
                   <StatusRow
                     label="KRA Import Certificate Keys"
-                    envName="KRA_IMPORT / KRA_SANDBOX_IMPORT"
+                    envName="KRA_IMPORT_CERT_PROD / _SANDBOX"
                     ok={setup?.importCertKeysSaved}
                   />
                   <StatusRow
                     label="KRA Tax Station Keys"
-                    envName="KRA_STATION / KRA_SANDBOX_STATION"
+                    envName="KRA_TAX_STATION_PROD / _SANDBOX"
                     ok={setup?.taxStationKeysSaved}
                   />
                   <StatusRow

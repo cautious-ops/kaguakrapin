@@ -380,7 +380,7 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
             {showCustomCreds && (
               <div className="mt-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Leave blank to use server environment keys (<code>KRA_SANDBOX_STATION_CONSUMER_KEY</code> / <code>KRA_STATION_CONSUMER_KEY</code> / <code>KRA_PIN_CONSUMER_KEY</code>). Temporary test keys entered here are used only for the single test request and never saved.
+                  Leave blank to use server environment keys (<code>KRA_TAX_STATION_SANDBOX_CONSUMER_KEY</code> / <code>KRA_TAX_STATION_PROD_CONSUMER_KEY</code>). Temporary test keys entered here are used only for the single test request and never saved.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input

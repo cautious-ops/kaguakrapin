@@ -1513,7 +1513,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
               <div className="flex items-center justify-between">
-                <span>KRA VAT Exemption Keys (KRA_VAT / KRA_SANDBOX_VAT)</span>
+                <span>VAT Exemption Keys (KRA_VAT_EXEMPTION_PROD / _SANDBOX)</span>
                 {setup.vatKeysSaved ? (
                   <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Ready
@@ -1541,7 +1541,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
               <div className="flex items-center justify-between">
-                <span>KRA Import Cert Keys (KRA_IMPORT / SANDBOX_IMPORT)</span>
+                <span>Import Cert Keys (KRA_IMPORT_CERT_PROD / _SANDBOX)</span>
                 {setup.importCertKeysSaved ? (
                   <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Ready
@@ -1569,7 +1569,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </div>
               <div className="flex items-center justify-between">
-                <span>KRA Tax Station Keys (KRA_STATION / SANDBOX_STATION)</span>
+                <span>Tax Station Keys (KRA_TAX_STATION_PROD / _SANDBOX)</span>
                 {setup.taxStationKeysSaved ? (
                   <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Ready

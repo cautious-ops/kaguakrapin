@@ -813,22 +813,34 @@ app.get('/api/auth/config', async (req, res) => {
           paystackPublicKey: Boolean(paystack.publicKey),
           kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
           vatKeysSaved: Boolean(
-            (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
-              cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
+            (cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
               (cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY) &&
                 cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET)) ||
               (kraPin.key && kraPin.secret)
           ),
           importCertKeysSaved: Boolean(
-            (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
-              cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
+            (cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
               (cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY) &&
                 cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET)) ||
               (kraPin.key && kraPin.secret)
           ),
           taxStationKeysSaved: Boolean(
-            (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
-              cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
+            (cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
               (cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY) &&
                 cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET)) ||
               (kraPin.key && kraPin.secret)
@@ -1311,22 +1323,34 @@ app.get('/api/admin/overview', async (req, res) => {
       paystackPublicKey: Boolean(paystack.publicKey),
       kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
       vatKeysSaved: Boolean(
-        (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
-          cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
+        (cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
           (cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY) &&
             cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET)) ||
           (kraPin.key && kraPin.secret)
       ),
       importCertKeysSaved: Boolean(
-        (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
-          cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
+        (cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
           (cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY) &&
             cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET)) ||
           (kraPin.key && kraPin.secret)
       ),
       taxStationKeysSaved: Boolean(
-        (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
-          cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
+        (cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
           (cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY) &&
             cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET)) ||
           (kraPin.key && kraPin.secret)
@@ -3054,8 +3078,12 @@ function getVatExemptionCredentials(
   }
 
   if (targetEnv === 'sandbox') {
-    const sbxVatKey = cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY);
-    const sbxVatSecret = cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET);
+    const sbxVatKey =
+      cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_KEY) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY);
+    const sbxVatSecret =
+      cleanEnvValue(process.env.KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_SECRET) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET);
     if (sbxVatKey && sbxVatSecret) {
       return { key: sbxVatKey, secret: sbxVatSecret, source: 'env-sandbox' };
     }
@@ -3066,8 +3094,12 @@ function getVatExemptionCredentials(
     }
   }
 
-  const vatKey = cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY);
-  const vatSecret = cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET);
+  const vatKey =
+    cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_KEY) ||
+    cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY);
+  const vatSecret =
+    cleanEnvValue(process.env.KRA_VAT_EXEMPTION_PROD_CONSUMER_SECRET) ||
+    cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET);
   if (vatKey && vatSecret) {
     return { key: vatKey, secret: vatSecret, source: 'env-vat' };
   }
@@ -3129,8 +3161,8 @@ async function performVatExemptionCheck(opts: {
   if (!creds.key || !creds.secret) {
     const err = new Error(
       opts.targetEnv === 'sandbox'
-        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_VAT_CONSUMER_KEY / KRA_SANDBOX_VAT_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
-        : 'KRA VAT Consumer Key & Secret are required (KRA_VAT_CONSUMER_KEY / KRA_VAT_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+        ? 'KRA VAT Exemption Sandbox keys required: KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_KEY & KRA_VAT_EXEMPTION_SANDBOX_CONSUMER_SECRET (or paste temporary keys in the Admin tester).'
+        : 'KRA VAT Exemption Production keys required: KRA_VAT_EXEMPTION_PROD_CONSUMER_KEY & KRA_VAT_EXEMPTION_PROD_CONSUMER_SECRET.'
     );
     (err as any).code = 'KRA_KEYS_REQUIRED';
     throw err;
@@ -3459,8 +3491,12 @@ function getImportCertificateCredentials(
   }
 
   if (targetEnv === 'sandbox') {
-    const sbxImportKey = cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY);
-    const sbxImportSecret = cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET);
+    const sbxImportKey =
+      cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_KEY) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY);
+    const sbxImportSecret =
+      cleanEnvValue(process.env.KRA_IMPORT_CERT_SANDBOX_CONSUMER_SECRET) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET);
     if (sbxImportKey && sbxImportSecret) {
       return { key: sbxImportKey, secret: sbxImportSecret, source: 'env-sandbox' };
     }
@@ -3471,8 +3507,12 @@ function getImportCertificateCredentials(
     }
   }
 
-  const importKey = cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY);
-  const importSecret = cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET);
+  const importKey =
+    cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_KEY) ||
+    cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY);
+  const importSecret =
+    cleanEnvValue(process.env.KRA_IMPORT_CERT_PROD_CONSUMER_SECRET) ||
+    cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET);
   if (importKey && importSecret) {
     return { key: importKey, secret: importSecret, source: 'env-import' };
   }
@@ -3534,8 +3574,8 @@ async function performImportCertificateCheck(opts: {
   if (!creds.key || !creds.secret) {
     const err = new Error(
       opts.targetEnv === 'sandbox'
-        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_IMPORT_CONSUMER_KEY / KRA_SANDBOX_IMPORT_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
-        : 'KRA Import Certificate Consumer Key & Secret are required (KRA_IMPORT_CONSUMER_KEY / KRA_IMPORT_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+        ? 'KRA Import Certificate Sandbox keys required: KRA_IMPORT_CERT_SANDBOX_CONSUMER_KEY & KRA_IMPORT_CERT_SANDBOX_CONSUMER_SECRET (or paste temporary keys in the Admin tester).'
+        : 'KRA Import Certificate Production keys required: KRA_IMPORT_CERT_PROD_CONSUMER_KEY & KRA_IMPORT_CERT_PROD_CONSUMER_SECRET.'
     );
     (err as any).code = 'KRA_KEYS_REQUIRED';
     throw err;
@@ -3879,8 +3919,12 @@ function getTaxStationCredentials(
   }
 
   if (targetEnv === 'sandbox') {
-    const sbxStationKey = cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY);
-    const sbxStationSecret = cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET);
+    const sbxStationKey =
+      cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_KEY) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY);
+    const sbxStationSecret =
+      cleanEnvValue(process.env.KRA_TAX_STATION_SANDBOX_CONSUMER_SECRET) ||
+      cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET);
     if (sbxStationKey && sbxStationSecret) {
       return { key: sbxStationKey, secret: sbxStationSecret, source: 'env-sandbox' };
     }
@@ -3891,8 +3935,12 @@ function getTaxStationCredentials(
     }
   }
 
-  const stationKey = cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY);
-  const stationSecret = cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET);
+  const stationKey =
+    cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_KEY) ||
+    cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY);
+  const stationSecret =
+    cleanEnvValue(process.env.KRA_TAX_STATION_PROD_CONSUMER_SECRET) ||
+    cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET);
   if (stationKey && stationSecret) {
     return { key: stationKey, secret: stationSecret, source: 'env-station' };
   }
@@ -3954,8 +4002,8 @@ async function performTaxStationCheck(opts: {
   if (!creds.key || !creds.secret) {
     const err = new Error(
       opts.targetEnv === 'sandbox'
-        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_STATION_CONSUMER_KEY / KRA_SANDBOX_STATION_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
-        : 'KRA Tax Station Consumer Key & Secret are required (KRA_STATION_CONSUMER_KEY / KRA_STATION_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+        ? 'KRA Tax Station Sandbox keys required: KRA_TAX_STATION_SANDBOX_CONSUMER_KEY & KRA_TAX_STATION_SANDBOX_CONSUMER_SECRET (or paste temporary keys in the Admin tester).'
+        : 'KRA Tax Station Production keys required: KRA_TAX_STATION_PROD_CONSUMER_KEY & KRA_TAX_STATION_PROD_CONSUMER_SECRET.'
     );
     (err as any).code = 'KRA_KEYS_REQUIRED';
     throw err;
