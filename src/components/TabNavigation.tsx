@@ -9,12 +9,18 @@ import {
   Briefcase,
   ShieldCheck,
   Settings,
+  FileBadge2,
+  PackageCheck,
+  MapPin,
 } from 'lucide-react';
 
 export type ActiveTab =
   | 'id-lookup'
   | 'pin-verify'
   | 'obligations'
+  | 'vat-exemption'
+  | 'import-cert'
+  | 'tax-station'
   | 'bulk'
   | 'pocket'
   | 'history'
@@ -28,6 +34,12 @@ interface TabNavigationProps {
   bulkCount?: number;
   pocketCount?: number;
   isAdmin?: boolean;
+  showVatExemption?: boolean;
+  vatExemptionTestMode?: boolean;
+  showImportCertificate?: boolean;
+  importCertificateTestMode?: boolean;
+  showTaxStation?: boolean;
+  taxStationTestMode?: boolean;
 }
 
 export const TabNavigation: React.FC<TabNavigationProps> = ({
@@ -36,6 +48,12 @@ export const TabNavigation: React.FC<TabNavigationProps> = ({
   bulkCount = 0,
   pocketCount = 0,
   isAdmin = false,
+  showVatExemption = false,
+  vatExemptionTestMode = false,
+  showImportCertificate = false,
+  importCertificateTestMode = false,
+  showTaxStation = false,
+  taxStationTestMode = false,
 }) => {
   const desktopTabs = [
     {
@@ -56,6 +74,36 @@ export const TabNavigation: React.FC<TabNavigationProps> = ({
       icon: FileCheck2,
       badge: null,
     },
+    ...(showVatExemption
+      ? [
+          {
+            id: 'vat-exemption' as ActiveTab,
+            label: 'VAT Exemption',
+            icon: FileBadge2,
+            badge: vatExemptionTestMode ? 'TEST' : null,
+          },
+        ]
+      : []),
+    ...(showImportCertificate
+      ? [
+          {
+            id: 'import-cert' as ActiveTab,
+            label: 'Import Certs',
+            icon: PackageCheck,
+            badge: importCertificateTestMode ? 'TEST' : null,
+          },
+        ]
+      : []),
+    ...(showTaxStation
+      ? [
+          {
+            id: 'tax-station' as ActiveTab,
+            label: 'Tax Station',
+            icon: MapPin,
+            badge: taxStationTestMode ? 'TEST' : null,
+          },
+        ]
+      : []),
     {
       id: 'bulk' as ActiveTab,
       label: 'Bulk Check',
@@ -189,8 +237,56 @@ export const TabNavigation: React.FC<TabNavigationProps> = ({
         </div>
       </nav>
 
-      {/* Mobile Secondary Quick-Switch Row (KRA Services, Settings & Admin Logs) */}
+      {/* Mobile Secondary Quick-Switch Row (VAT Exemption, KRA Services, Settings & Admin Logs) */}
       <div className="flex sm:hidden items-center gap-2 overflow-x-auto scrollbar-none mb-3.5 pb-0.5">
+        {showVatExemption && (
+          <button
+            type="button"
+            id="mobile-tab-btn-vat-exemption"
+            onClick={() => onChangeTab('vat-exemption')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shrink-0 cursor-pointer ${
+              activeTab === 'vat-exemption'
+                ? 'bg-[#F6821F] border-[#F6821F] text-white'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <FileBadge2 className="w-3.5 h-3.5" />
+            <span>VAT Exemption{vatExemptionTestMode ? ' (Test)' : ''}</span>
+          </button>
+        )}
+
+        {showImportCertificate && (
+          <button
+            type="button"
+            id="mobile-tab-btn-import-cert"
+            onClick={() => onChangeTab('import-cert')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shrink-0 cursor-pointer ${
+              activeTab === 'import-cert'
+                ? 'bg-[#F6821F] border-[#F6821F] text-white'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <PackageCheck className="w-3.5 h-3.5" />
+            <span>Import Certs{importCertificateTestMode ? ' (Test)' : ''}</span>
+          </button>
+        )}
+
+        {showTaxStation && (
+          <button
+            type="button"
+            id="mobile-tab-btn-tax-station"
+            onClick={() => onChangeTab('tax-station')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shrink-0 cursor-pointer ${
+              activeTab === 'tax-station'
+                ? 'bg-[#F6821F] border-[#F6821F] text-white'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            <span>Tax Station{taxStationTestMode ? ' (Test)' : ''}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onChangeTab('services')}

@@ -169,6 +169,9 @@ export interface AdminNotificationRecord {
     | 'id_check'
     | 'pin_check'
     | 'obligations_check'
+    | 'vat_exemption_check'
+    | 'import_certificate_check'
+    | 'tax_station_check'
     | 'pocket_check'
     | 'payment'
     | 'api_key'
@@ -196,7 +199,7 @@ export interface SavedPinRecord {
 
 export interface AccountActivityRecord {
   id: string;
-  mode: 'id' | 'pin' | 'obligations' | 'bulk' | 'pocket';
+  mode: 'id' | 'pin' | 'obligations' | 'vat-exemption' | 'import-certificate' | 'tax-station' | 'bulk' | 'pocket';
   input: string;
   taxpayerType?: 'KE' | 'NKE' | 'NKENR' | 'COMP';
   success: boolean;
@@ -248,6 +251,9 @@ export interface SystemEventRecord {
     | 'id'
     | 'pin'
     | 'obligations'
+    | 'vat_exemption'
+    | 'import_certificate'
+    | 'tax_station'
     | 'bulk'
     | 'pocket'
     | 'login'
@@ -314,6 +320,13 @@ interface DatabaseSchema {
   visitorsClearedAt?: string;
   vapidKeys?: VapidKeysRecord;
   pushSubscriptions?: Record<string, PushSubscriptionRecord>;
+  featureFlags?: {
+    vatExemptionLive?: boolean;
+    importCertificateLive?: boolean;
+    taxStationLive?: boolean;
+    updatedAt?: string;
+    updatedBy?: string;
+  };
 }
 
 function resolveDataDir(): string {
@@ -417,6 +430,10 @@ function loadDbFromDisk(): void {
         visitorsClearedAt: typeof parsed.visitorsClearedAt === 'string' ? parsed.visitorsClearedAt : undefined,
         vapidKeys: parsed.vapidKeys,
         pushSubscriptions: parsed.pushSubscriptions || {},
+        featureFlags:
+          parsed.featureFlags && typeof parsed.featureFlags === 'object'
+            ? parsed.featureFlags
+            : undefined,
       };
       consolidateUsersByEmail(false);
     } catch (err) {
@@ -700,6 +717,16 @@ function mergeCloudDb(cloud: Partial<DatabaseSchema>): void {
       }
     }
   }
+  if (cloud.featureFlags && typeof cloud.featureFlags === 'object') {
+    const curMs = Date.parse(db.featureFlags?.updatedAt || '') || 0;
+    const cloudMs = Date.parse(cloud.featureFlags.updatedAt || '') || 0;
+    if (!db.featureFlags || cloudMs >= curMs) {
+      db.featureFlags = {
+        ...db.featureFlags,
+        ...cloud.featureFlags,
+      };
+    }
+  }
   consolidateUsersByEmail(false);
 }
 
@@ -834,6 +861,130 @@ const PLUS_TAG_DOMAINS = new Set([
 ]);
 
 loadDbFromDisk();
+
+export function getFeatureFlags(): {
+  vatExemptionLive: boolean;
+  importCertificateLive: boolean;
+  taxStationLive: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+} {
+  const envVat = (process.env.VAT_EXEMPTION_LIVE || '').trim().toLowerCase() === 'true';
+  const envImport = (process.env.IMPORT_CERTIFICATE_LIVE || '').trim().toLowerCase() === 'true';
+  const envStation = (process.env.TAX_STATION_LIVE || '').trim().toLowerCase() === 'true';
+  return {
+    vatExemptionLive:
+      typeof db.featureFlags?.vatExemptionLive === 'boolean'
+        ? db.featureFlags.vatExemptionLive
+        : envVat,
+    importCertificateLive:
+      typeof db.featureFlags?.importCertificateLive === 'boolean'
+        ? db.featureFlags.importCertificateLive
+        : envImport,
+    taxStationLive:
+      typeof db.featureFlags?.taxStationLive === 'boolean'
+        ? db.featureFlags.taxStationLive
+        : envStation,
+    updatedAt: db.featureFlags?.updatedAt,
+    updatedBy: db.featureFlags?.updatedBy,
+  };
+}
+
+export function setVatExemptionLive(
+  enabled: boolean,
+  updatedBy?: string
+): {
+  vatExemptionLive: boolean;
+  importCertificateLive: boolean;
+  taxStationLive: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+} {
+  const updatedAt = new Date().toISOString();
+  const current = getFeatureFlags();
+  db.featureFlags = {
+    ...(db.featureFlags || {}),
+    vatExemptionLive: Boolean(enabled),
+    importCertificateLive: current.importCertificateLive,
+    taxStationLive: current.taxStationLive,
+    updatedAt,
+    updatedBy,
+  };
+  void schedulePersist((d) => {
+    d.metaDirty = true;
+  });
+  return {
+    vatExemptionLive: Boolean(enabled),
+    importCertificateLive: current.importCertificateLive,
+    taxStationLive: current.taxStationLive,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+export function setImportCertificateLive(
+  enabled: boolean,
+  updatedBy?: string
+): {
+  vatExemptionLive: boolean;
+  importCertificateLive: boolean;
+  taxStationLive: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+} {
+  const updatedAt = new Date().toISOString();
+  const current = getFeatureFlags();
+  db.featureFlags = {
+    ...(db.featureFlags || {}),
+    vatExemptionLive: current.vatExemptionLive,
+    importCertificateLive: Boolean(enabled),
+    taxStationLive: current.taxStationLive,
+    updatedAt,
+    updatedBy,
+  };
+  void schedulePersist((d) => {
+    d.metaDirty = true;
+  });
+  return {
+    vatExemptionLive: current.vatExemptionLive,
+    importCertificateLive: Boolean(enabled),
+    taxStationLive: current.taxStationLive,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+export function setTaxStationLive(
+  enabled: boolean,
+  updatedBy?: string
+): {
+  vatExemptionLive: boolean;
+  importCertificateLive: boolean;
+  taxStationLive: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+} {
+  const updatedAt = new Date().toISOString();
+  const current = getFeatureFlags();
+  db.featureFlags = {
+    ...(db.featureFlags || {}),
+    vatExemptionLive: current.vatExemptionLive,
+    importCertificateLive: current.importCertificateLive,
+    taxStationLive: Boolean(enabled),
+    updatedAt,
+    updatedBy,
+  };
+  void schedulePersist((d) => {
+    d.metaDirty = true;
+  });
+  return {
+    vatExemptionLive: current.vatExemptionLive,
+    importCertificateLive: current.importCertificateLive,
+    taxStationLive: Boolean(enabled),
+    updatedAt,
+    updatedBy,
+  };
+}
 
 export function getUserCreditsSummary(user: UserRecord) {
   const isUnlimited = !user.isGuest && isAdminEmail(user.email);
@@ -2293,10 +2444,18 @@ export function getAdminOverviewData() {
   for (const log of userActivityLogs) {
     const syntheticId = `log-${log.id}`;
     if (deletedEventSet.has(syntheticId)) continue;
+    const mappedAction: SystemEventRecord['action'] =
+      log.mode === 'vat-exemption'
+        ? 'vat_exemption'
+        : log.mode === 'import-certificate'
+        ? 'import_certificate'
+        : log.mode === 'tax-station'
+        ? 'tax_station'
+        : log.mode;
     const alreadyExists = mergedEvents.some(
       (ev) =>
         ev.userSub === log.userSub &&
-        ev.action === log.mode &&
+        ev.action === mappedAction &&
         (ev.input || '') === (log.input || '') &&
         Math.abs(Date.parse(ev.createdAt || '') - Date.parse(log.createdAt || '')) < 15000
     );
@@ -2312,7 +2471,7 @@ export function getAdminOverviewData() {
         email: log.userEmail,
         name: log.userName,
         accountType: log.isGuest ? 'guest_paid' : 'registered',
-        action: log.mode,
+        action: mappedAction,
         input: log.input,
         status: log.success ? 'SUCCESS' : 'FAILED',
         detail: detailText,
@@ -2352,6 +2511,7 @@ export function getAdminOverviewData() {
     cloudPersistenceEnabled: isCloudPersistenceConfigured(),
     databaseBackend: getDatabaseBackendInfo(),
     databaseSyncStatus: getCloudSyncStatus(),
+    features: getFeatureFlags(),
     users,
     visitors,
     systemEvents: finalEvents,

@@ -49,6 +49,13 @@ export interface PersistableDatabase {
   visitorsClearedAt?: string;
   vapidKeys?: { publicKey: string; privateKey: string };
   pushSubscriptions?: Record<string, any>;
+  featureFlags?: {
+    vatExemptionLive?: boolean;
+    importCertificateLive?: boolean;
+    taxStationLive?: boolean;
+    updatedAt?: string;
+    updatedBy?: string;
+  };
 }
 
 export interface DirtyMutationBatch {
@@ -760,6 +767,9 @@ async function loadFromPostgres(pool: Pool): Promise<Partial<PersistableDatabase
     if (row.key === 'deletedUserSubs' && Array.isArray(row.value)) out.deletedUserSubs = row.value;
     if (row.key === 'visitorsClearedAt' && typeof row.value === 'string') out.visitorsClearedAt = row.value;
     if (row.key === 'vapidKeys' && row.value) out.vapidKeys = row.value;
+    if (row.key === 'featureFlags' && row.value && typeof row.value === 'object') {
+      out.featureFlags = row.value;
+    }
   }
 
   return out;
@@ -1210,6 +1220,9 @@ async function persistToPostgres(
     if (db.vapidKeys) {
       metaEntries.push(['vapidKeys', db.vapidKeys]);
     }
+    if (db.featureFlags) {
+      metaEntries.push(['featureFlags', db.featureFlags]);
+    }
 
     const keys = metaEntries.map(([k]) => k);
     const values = metaEntries.map(([, v]) => safeJsonForPg(v));
@@ -1314,6 +1327,7 @@ function buildShards(db: PersistableDatabase, dirty?: DirtyMutationBatch): Recor
     visitorsClearedAt: db.visitorsClearedAt,
     vapidKeys: db.vapidKeys,
     pushSubscriptions: db.pushSubscriptions,
+    featureFlags: db.featureFlags,
   };
   const targetShards = dirty ? getDirtyShardNames(dirty) : (['core', 'visitors', 'logs', 'events'] as const);
   const out: Partial<Record<keyof typeof SHARD_KEYS, string>> = {};

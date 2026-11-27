@@ -66,6 +66,9 @@ export interface AdminNotificationRecord {
     | 'id_check'
     | 'pin_check'
     | 'obligations_check'
+    | 'vat_exemption_check'
+    | 'import_certificate_check'
+    | 'tax_station_check'
     | 'pocket_check'
     | 'payment'
     | 'api_key'
@@ -157,6 +160,9 @@ export interface SystemEventRecord {
     | 'id'
     | 'pin'
     | 'obligations'
+    | 'vat_exemption'
+    | 'import_certificate'
+    | 'tax_station'
     | 'bulk'
     | 'pocket'
     | 'login'
@@ -205,6 +211,14 @@ export interface DatabaseTestResult {
   syncStatus?: DatabaseSyncStatus;
 }
 
+export interface FeatureFlags {
+  vatExemptionLive: boolean;
+  importCertificateLive?: boolean;
+  taxStationLive?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface AdminOverviewResponse {
   adminEmail: string;
   domain: string;
@@ -216,6 +230,9 @@ export interface AdminOverviewResponse {
     paystackSecretKey: boolean;
     paystackPublicKey: boolean;
     kraKeysSaved: boolean;
+    vatKeysSaved?: boolean;
+    importCertKeysSaved?: boolean;
+    taxStationKeysSaved?: boolean;
     developerApiKeys?: boolean;
     cloudPersistence?: boolean;
     databaseBackend?: DatabaseBackendInfo;
@@ -243,6 +260,7 @@ export interface AdminOverviewResponse {
     cloudPersistenceEnabled?: boolean;
     databaseBackend?: DatabaseBackendInfo;
     databaseSyncStatus?: DatabaseSyncStatus;
+    features?: FeatureFlags;
     users: AdminUserSummary[];
     visitors: VisitorRecord[];
     systemEvents: SystemEventRecord[];
@@ -262,6 +280,7 @@ export interface PublicAuthConfig {
   callbackUrl?: string;
   paymentCallbackUrl?: string;
   githubRepoUrl?: string | null;
+  features?: FeatureFlags;
   setupStatus?: {
     loginDomain: boolean;
     loginClientId: boolean;
@@ -269,6 +288,9 @@ export interface PublicAuthConfig {
     paystackSecretKey: boolean;
     paystackPublicKey: boolean;
     kraKeysSaved: boolean;
+    vatKeysSaved?: boolean;
+    importCertKeysSaved?: boolean;
+    taxStationKeysSaved?: boolean;
     developerApiKeys?: boolean;
     cloudPersistence?: boolean;
     databaseBackend?: DatabaseBackendInfo;
@@ -323,9 +345,112 @@ export interface BulkItemResult {
   timestamp: string;
 }
 
+export interface VatExemptionDetailRecord {
+  certiNo: string;
+  issueDt: string;
+  statusFlag: string;
+}
+
+export interface VatExemptionCertificateDetails {
+  taxPayerName: string;
+  pinNo: string;
+  vatExemptionCheckerDtls: VatExemptionDetailRecord[];
+}
+
+export type VatExemptionTargetEnv = 'sandbox' | 'production' | 'simulator';
+
+export interface VatExemptionResult {
+  response_message: string;
+  response_code: string;
+  response_status: string;
+  vatExemptionCertificateDetails: VatExemptionCertificateDetails | null;
+  VatExemptionCertificateNo?: string;
+  isValid?: boolean;
+  isSimulated?: boolean;
+  _diagnostics?: {
+    targetEnv: VatExemptionTargetEnv;
+    endpointUrl: string;
+    tokenOrigin: string;
+    credentialSource: string;
+    httpStatus: number;
+    latencyMs: number;
+    rawResponse: unknown;
+  };
+  _credits?: CreditsSummary;
+  _sessionToken?: string;
+}
+
+export interface ImportCertificateRecord {
+  certiNo: string;
+  issueDt: string;
+  statusFlag: string;
+  productCode: string;
+}
+
+export interface ImportCertificateDetails {
+  taxPayerName: string;
+  pinNo: string;
+  importCertDtls: ImportCertificateRecord[];
+}
+
+export interface ImportCertificateResult {
+  response_message: string;
+  response_code: string;
+  response_status: string;
+  importCertificate_Dtls: ImportCertificateDetails | null;
+  pin_no?: string;
+  isValid?: boolean;
+  isSimulated?: boolean;
+  _diagnostics?: {
+    targetEnv: VatExemptionTargetEnv;
+    endpointUrl: string;
+    tokenOrigin: string;
+    credentialSource: string;
+    httpStatus: number;
+    latencyMs: number;
+    rawResponse: unknown;
+  };
+  _credits?: CreditsSummary;
+  _sessionToken?: string;
+}
+
+export interface TaxStationData {
+  kraPin: string;
+  stationName: string;
+}
+
+export interface TaxStationResult {
+  ResponseCode: string;
+  Message: string;
+  Status: string;
+  STATIONDATA: TaxStationData | null;
+  kraPin?: string;
+  isValid?: boolean;
+  isSimulated?: boolean;
+  _diagnostics?: {
+    targetEnv: VatExemptionTargetEnv;
+    endpointUrl: string;
+    tokenOrigin: string;
+    credentialSource: string;
+    httpStatus: number;
+    latencyMs: number;
+    rawResponse: unknown;
+  };
+  _credits?: CreditsSummary;
+  _sessionToken?: string;
+}
+
 export interface ActivityCheckLog {
   id: string;
-  mode: 'id' | 'pin' | 'obligations' | 'bulk' | 'pocket';
+  mode:
+    | 'id'
+    | 'pin'
+    | 'obligations'
+    | 'vat-exemption'
+    | 'import-certificate'
+    | 'tax-station'
+    | 'bulk'
+    | 'pocket';
   input: string;
   taxpayerType?: TaxpayerType;
   success: boolean;

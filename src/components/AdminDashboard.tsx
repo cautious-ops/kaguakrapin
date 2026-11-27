@@ -19,7 +19,13 @@ import {
   Clock,
   Database,
 } from 'lucide-react';
-import { AdminOverviewResponse, DatabaseTestResult } from '../types';
+import {
+  AdminOverviewResponse,
+  ApiSettings,
+  CreditsSummary,
+  DatabaseTestResult,
+  SavedPinRecord,
+} from '../types';
 import {
   fetchAdminOverview,
   testAdminDatabaseSave,
@@ -29,6 +35,11 @@ import {
   revokeAdminApiKey,
 } from '../services/authAndBilling';
 import { exportAdminVisitorsToCsv, exportAdminUserLogsToCsv } from '../utils/exportUtils';
+import { VatExemptionChecker } from './VatExemptionChecker';
+import { ImportCertificateChecker } from './ImportCertificateChecker';
+import { TaxStationChecker } from './TaxStationChecker';
+import { SmartToastItem } from './SmartToast';
+import type { VerifiedOrderContext } from '../data/kraServices';
 
 interface AdminDashboardProps {
   onOpenSettings: () => void;
@@ -36,12 +47,40 @@ interface AdminDashboardProps {
   licensePriceKes: number;
   refreshTrigger?: number;
   onOpenPrivacyNotice?: () => void;
+  apiSettings?: ApiSettings;
+  vatExemptionLive?: boolean;
+  onVatExemptionLiveChange?: (live: boolean) => void;
+  importCertificateLive?: boolean;
+  onImportCertificateLiveChange?: (live: boolean) => void;
+  taxStationLive?: boolean;
+  onTaxStationLiveChange?: (live: boolean) => void;
+  onLogActivity?: (entry: {
+    mode: 'vat-exemption' | 'import-certificate' | 'tax-station';
+    input: string;
+    success: boolean;
+    resultTitle?: string;
+    resultDetail?: string;
+    pin?: string;
+    taxpayerName?: string;
+    status?: string;
+  }) => void;
+  onSelectPinForVerify?: (pin: string) => void;
+  onSelectPinForObligations?: (pin: string) => void;
+  onSaveToPocket?: (entry: Omit<SavedPinRecord, 'savedAt'>) => Promise<void> | void;
+  onCreditsUpdated?: (credits: CreditsSummary) => void;
+  onRequireAuth?: () => void;
+  onRequirePayment?: (credits?: CreditsSummary) => void;
+  onNotify?: (toast: Omit<SmartToastItem, 'id'>) => void;
+  onOpenServices?: (context: VerifiedOrderContext) => void;
 }
 
 type AdminSubTab =
   | 'customers'
   | 'userLogs'
   | 'activity'
+  | 'vatTest'
+  | 'importTest'
+  | 'stationTest'
   | 'apiKeys'
   | 'orders'
   | 'users'
@@ -82,6 +121,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   licensePriceKes,
   refreshTrigger = 0,
   onOpenPrivacyNotice,
+  apiSettings = {
+    mode: 'live',
+    idConsumerKey: '',
+    idConsumerSecret: '',
+    pinConsumerKey: '',
+    pinConsumerSecret: '',
+  },
+  vatExemptionLive,
+  onVatExemptionLiveChange,
+  importCertificateLive,
+  onImportCertificateLiveChange,
+  taxStationLive,
+  onTaxStationLiveChange,
+  onLogActivity,
+  onSelectPinForVerify,
+  onSelectPinForObligations,
+  onSaveToPocket,
+  onCreditsUpdated,
+  onRequireAuth,
+  onRequirePayment,
+  onNotify,
+  onOpenServices,
 }) => {
   const [initialCache] = useState<AdminOverviewResponse | null>(() => readCachedAdminOverview());
   const [data, setData] = useState<AdminOverviewResponse | null>(initialCache);
@@ -237,7 +298,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const query = eventSearch.trim().toLowerCase();
     return events.filter((ev) => {
       if (eventFilter === 'checks') {
-        if (!['id', 'pin', 'obligations', 'bulk', 'pocket', 'api_check'].includes(ev.action)) {
+        if (
+          ![
+            'id',
+            'pin',
+            'obligations',
+            'vat_exemption',
+            'import_certificate',
+            'tax_station',
+            'bulk',
+            'pocket',
+            'api_check',
+          ].includes(ev.action)
+        ) {
           return false;
         }
       } else if (eventFilter === 'auth') {
@@ -533,6 +606,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             { id: 'activity', label: `All Logs & Records (${data?.overview.systemEvents?.length ?? 0})` },
             { id: 'userLogs', label: `Check Findings (${allUserLogs.length})` },
             { id: 'customers', label: `All Customers (${data?.overview.visitors?.length ?? 0})` },
+            {
+              id: 'vatTest',
+              label:
+                (vatExemptionLive ?? data?.overview.features?.vatExemptionLive)
+                  ? 'VAT Exemption (LIVE)'
+                  : 'VAT Pre-Live Test',
+            },
+            {
+              id: 'importTest',
+              label:
+                (importCertificateLive ?? data?.overview.features?.importCertificateLive)
+                  ? 'Import Cert (LIVE)'
+                  : 'Import Cert Pre-Live Test',
+            },
+            {
+              id: 'stationTest',
+              label:
+                (taxStationLive ?? data?.overview.features?.taxStationLive)
+                  ? 'Tax Station (LIVE)'
+                  : 'Tax Station Pre-Live Test',
+            },
             { id: 'apiKeys', label: `API Keys (${data?.overview.developerApiKeys?.length ?? 0})` },
             { id: 'orders', label: `Orders & Payments (${data?.overview.orders.length ?? 0})` },
             { id: 'users', label: `Accounts (${data?.overview.users.length ?? 0})` },
@@ -554,6 +648,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Admin Pre-Live VAT Exemption Checker Testbench */}
+      {subTab === 'vatTest' && (
+        <VatExemptionChecker
+          apiSettings={apiSettings}
+          isAdmin
+          vatExemptionLive={Boolean(vatExemptionLive ?? data?.overview.features?.vatExemptionLive)}
+          onVatExemptionLiveChange={(live) => {
+            onVatExemptionLiveChange?.(live);
+            void loadOverview(true);
+          }}
+          onLogActivity={(entry) => {
+            onLogActivity?.(entry);
+            void loadOverview(true);
+          }}
+          onSelectPinForVerify={onSelectPinForVerify}
+          onSelectPinForObligations={onSelectPinForObligations}
+          onSaveToPocket={onSaveToPocket}
+          onCreditsUpdated={(c) => onCreditsUpdated?.(c)}
+          onRequireAuth={() => onRequireAuth?.()}
+          onRequirePayment={(c) => onRequirePayment?.(c)}
+          onNotify={(toast) => onNotify?.(toast)}
+          onOpenServices={onOpenServices}
+        />
+      )}
+
+      {/* Admin Pre-Live Import Certificate Checker Testbench */}
+      {subTab === 'importTest' && (
+        <ImportCertificateChecker
+          apiSettings={apiSettings}
+          isAdmin
+          importCertificateLive={Boolean(
+            importCertificateLive ?? data?.overview.features?.importCertificateLive
+          )}
+          onImportCertificateLiveChange={(live) => {
+            onImportCertificateLiveChange?.(live);
+            void loadOverview(true);
+          }}
+          onLogActivity={(entry) => {
+            onLogActivity?.(entry);
+            void loadOverview(true);
+          }}
+          onSelectPinForVerify={onSelectPinForVerify}
+          onSelectPinForObligations={onSelectPinForObligations}
+          onSaveToPocket={onSaveToPocket}
+          onCreditsUpdated={(c) => onCreditsUpdated?.(c)}
+          onRequireAuth={() => onRequireAuth?.()}
+          onRequirePayment={(c) => onRequirePayment?.(c)}
+          onNotify={(toast) => onNotify?.(toast)}
+          onOpenServices={onOpenServices}
+        />
+      )}
+
+      {/* Admin Pre-Live Tax Station Checker Testbench */}
+      {subTab === 'stationTest' && (
+        <TaxStationChecker
+          apiSettings={apiSettings}
+          isAdmin
+          taxStationLive={Boolean(taxStationLive ?? data?.overview.features?.taxStationLive)}
+          onTaxStationLiveChange={(live) => {
+            onTaxStationLiveChange?.(live);
+            void loadOverview(true);
+          }}
+          onLogActivity={(entry) => {
+            onLogActivity?.(entry);
+            void loadOverview(true);
+          }}
+          onSelectPinForVerify={onSelectPinForVerify}
+          onSelectPinForObligations={onSelectPinForObligations}
+          onSaveToPocket={onSaveToPocket}
+          onCreditsUpdated={(c) => onCreditsUpdated?.(c)}
+          onRequireAuth={() => onRequireAuth?.()}
+          onRequirePayment={(c) => onRequirePayment?.(c)}
+          onNotify={(toast) => onNotify?.(toast)}
+          onOpenServices={onOpenServices}
+        />
+      )}
 
       {/* Per-User Check Logs Table */}
       {subTab === 'userLogs' && (
@@ -1339,6 +1510,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
                     <AlertCircle className="w-3.5 h-3.5" /> Missing Env
                   </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>KRA VAT Exemption Keys (KRA_VAT / KRA_SANDBOX_VAT)</span>
+                {setup.vatKeysSaved ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Fallback / Missing
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>VAT Exemption Public Release</span>
+                {(vatExemptionLive ?? data?.overview.features?.vatExemptionLive) ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Live for Users
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('vatTest')}
+                    className="inline-flex items-center gap-1 text-amber-600 hover:underline font-bold cursor-pointer"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" /> Admin Test Only &rarr;
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>KRA Import Cert Keys (KRA_IMPORT / SANDBOX_IMPORT)</span>
+                {setup.importCertKeysSaved ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Fallback / Missing
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Import Certificate Public Release</span>
+                {(importCertificateLive ?? data?.overview.features?.importCertificateLive) ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Live for Users
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('importTest')}
+                    className="inline-flex items-center gap-1 text-amber-600 hover:underline font-bold cursor-pointer"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" /> Admin Test Only &rarr;
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>KRA Tax Station Keys (KRA_STATION / SANDBOX_STATION)</span>
+                {setup.taxStationKeysSaved ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
+                    <AlertCircle className="w-3.5 h-3.5" /> Fallback / Missing
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Tax Station Public Release</span>
+                {(taxStationLive ?? data?.overview.features?.taxStationLive) ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Live for Users
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('stationTest')}
+                    className="inline-flex items-center gap-1 text-amber-600 hover:underline font-bold cursor-pointer"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" /> Admin Test Only &rarr;
+                  </button>
                 )}
               </div>
               <div className="flex items-center justify-between">

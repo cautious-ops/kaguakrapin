@@ -15,6 +15,8 @@ import { verifyKraPin, KraAuthRequiredError, KraPaymentRequiredError } from '../
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
+import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { VerifiedOrderContext } from '../data/kraServices';
 
 interface PinVerifierProps {
   initialPin?: string;
@@ -36,6 +38,7 @@ interface PinVerifierProps {
   onRequireAuth: () => void;
   onRequirePayment: (credits?: CreditsSummary) => void;
   onNotify: (toast: Omit<SmartToastItem, 'id'>) => void;
+  onOpenServices?: (context: VerifiedOrderContext) => void;
 }
 
 export const PinVerifier: React.FC<PinVerifierProps> = ({
@@ -48,6 +51,7 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
   onRequireAuth,
   onRequirePayment,
   onNotify,
+  onOpenServices,
 }) => {
   const [pin, setPin] = useState<string>(initialPin);
   const [loading, setLoading] = useState<boolean>(false);
@@ -424,6 +428,17 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
                 </button>
               </div>
             )}
+
+            <PostVerifyKraServices
+              context={{
+                pin: result.KRAPIN,
+                taxpayerName: result.Name,
+                taxpayerType: result.TaxpayerType,
+                status: result.StatusOfPIN || 'Active',
+                obligations: result.Obligations,
+              }}
+              onOpenAllServices={onOpenServices}
+            />
           </div>
         </div>
       )}

@@ -18,6 +18,8 @@ import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError } from '..
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
+import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { VerifiedOrderContext } from '../data/kraServices';
 
 interface IdToPinCheckerProps {
   apiSettings: ApiSettings;
@@ -39,6 +41,7 @@ interface IdToPinCheckerProps {
   onRequireAuth: () => void;
   onRequirePayment: (credits?: CreditsSummary) => void;
   onNotify: (toast: Omit<SmartToastItem, 'id'>) => void;
+  onOpenServices?: (context: VerifiedOrderContext) => void;
 }
 
 export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
@@ -51,6 +54,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
   onRequireAuth,
   onRequirePayment,
   onNotify,
+  onOpenServices,
 }) => {
   const [taxpayerType, setTaxpayerType] = useState<TaxpayerType>('KE');
   const [idNumber, setIdNumber] = useState<string>('');
@@ -457,6 +461,17 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
                 <ArrowRight className="w-3.5 h-3.5 text-[#F6821F]" />
               </button>
             </div>
+
+            <PostVerifyKraServices
+              context={{
+                pin: result.TaxpayerPIN,
+                taxpayerName: result.TaxpayerName,
+                idNumber: result.TaxpayerID || idNumber.trim(),
+                taxpayerType: result.TaxpayerType || taxpayerType,
+                status: result.Status || 'Active',
+              }}
+              onOpenAllServices={onOpenServices}
+            />
           </div>
         </div>
       )}

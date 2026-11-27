@@ -2,6 +2,10 @@ import {
   TaxpayerType,
   IdLookupResult,
   PinVerifyResult,
+  VatExemptionResult,
+  VatExemptionTargetEnv,
+  ImportCertificateResult,
+  TaxStationResult,
   ApiSettings,
   CreditsSummary,
 } from '../types';
@@ -191,4 +195,115 @@ export async function checkKraObligations(
   });
 
   return handleApiResponse<PinVerifyResult>(response);
+}
+
+export async function checkVatExemption(
+  certificateNo: string,
+  options?: {
+    settings?: ApiSettings;
+    targetEnv?: VatExemptionTargetEnv;
+    consumerKey?: string;
+    consumerSecret?: string;
+  }
+): Promise<VatExemptionResult> {
+  const currentSettings = options?.settings || getStoredApiSettings();
+  const cleanCert = certificateNo.trim().toUpperCase();
+
+  const body: Record<string, any> = {
+    VatExemptionCertificateNo: cleanCert,
+    mode: currentSettings.mode,
+  };
+  if (options?.targetEnv) {
+    body.targetEnv = options.targetEnv;
+  }
+  if (options?.consumerKey?.trim() && options?.consumerSecret?.trim()) {
+    body.consumerKey = options.consumerKey.trim();
+    body.consumerSecret = options.consumerSecret.trim();
+  }
+
+  const response = await fetch('/api/kra/vat-exemption', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify(body),
+  });
+
+  return handleApiResponse<VatExemptionResult>(response);
+}
+
+export async function checkImportCertificate(
+  pinNo: string,
+  options?: {
+    settings?: ApiSettings;
+    targetEnv?: VatExemptionTargetEnv;
+    consumerKey?: string;
+    consumerSecret?: string;
+  }
+): Promise<ImportCertificateResult> {
+  const currentSettings = options?.settings || getStoredApiSettings();
+  const cleanPin = pinNo.trim().toUpperCase();
+
+  const body: Record<string, any> = {
+    pin_no: cleanPin,
+    mode: currentSettings.mode,
+  };
+  if (options?.targetEnv) {
+    body.targetEnv = options.targetEnv;
+  }
+  if (options?.consumerKey?.trim() && options?.consumerSecret?.trim()) {
+    body.consumerKey = options.consumerKey.trim();
+    body.consumerSecret = options.consumerSecret.trim();
+  }
+
+  const response = await fetch('/api/kra/import-certificate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify(body),
+  });
+
+  return handleApiResponse<ImportCertificateResult>(response);
+}
+
+export async function checkTaxStation(
+  kraPin: string,
+  options?: {
+    settings?: ApiSettings;
+    targetEnv?: VatExemptionTargetEnv;
+    consumerKey?: string;
+    consumerSecret?: string;
+  }
+): Promise<TaxStationResult> {
+  const currentSettings = options?.settings || getStoredApiSettings();
+  const cleanPin = kraPin.trim().toUpperCase();
+
+  const body: Record<string, any> = {
+    kraPin: cleanPin,
+    mode: currentSettings.mode,
+  };
+  if (options?.targetEnv) {
+    body.targetEnv = options.targetEnv;
+  }
+  if (options?.consumerKey?.trim() && options?.consumerSecret?.trim()) {
+    body.consumerKey = options.consumerKey.trim();
+    body.consumerSecret = options.consumerSecret.trim();
+  }
+
+  const response = await fetch('/api/kra/tax-station', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify(body),
+  });
+
+  return handleApiResponse<TaxStationResult>(response);
 }

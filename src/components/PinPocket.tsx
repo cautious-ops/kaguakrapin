@@ -11,12 +11,14 @@ import {
   User,
   Globe,
   Building2,
+  Briefcase,
 } from 'lucide-react';
 import { ApiSettings, CreditsSummary, SavedPinRecord, TaxpayerType } from '../types';
 import { savePinToPocket, removePinFromPocket } from '../services/authAndBilling';
 import { KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
+import { VerifiedOrderContext } from '../data/kraServices';
 
 interface PinPocketProps {
   pocket: SavedPinRecord[];
@@ -30,6 +32,7 @@ interface PinPocketProps {
   onRequireAuth: () => void;
   onRequirePayment: (credits?: CreditsSummary) => void;
   onNotify: (toast: Omit<SmartToastItem, 'id'>) => void;
+  onOrderServices?: (context: VerifiedOrderContext) => void;
 }
 
 export const PinPocket: React.FC<PinPocketProps> = ({
@@ -44,6 +47,7 @@ export const PinPocket: React.FC<PinPocketProps> = ({
   onRequireAuth,
   onRequirePayment,
   onNotify,
+  onOrderServices,
 }) => {
   const [idNumber, setIdNumber] = useState('');
   const [taxpayerType, setTaxpayerType] = useState<TaxpayerType>('KE');
@@ -317,6 +321,26 @@ export const PinPocket: React.FC<PinPocketProps> = ({
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Verify</span>
                   </button>
+
+                  {onOrderServices && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOrderServices({
+                          pin: item.pin,
+                          taxpayerName: item.name,
+                          idNumber: item.idNumber,
+                          taxpayerType: item.taxpayerType,
+                          status: item.status,
+                          obligations: item.obligations,
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Briefcase className="w-3.5 h-3.5" />
+                      <span>Order Services</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

@@ -9,6 +9,9 @@ import {
   Layers,
   ShieldCheck,
   FileCheck2,
+  FileBadge2,
+  PackageCheck,
+  MapPin,
   Wallet,
 } from 'lucide-react';
 import { ActivityCheckLog } from '../types';
@@ -63,7 +66,12 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({
 
   const idLookupsCount = logs.filter((l) => l.mode === 'id' || l.mode === 'pocket').length;
   const pinAndObligationsCount = logs.filter(
-    (l) => l.mode === 'pin' || l.mode === 'obligations'
+    (l) =>
+      l.mode === 'pin' ||
+      l.mode === 'obligations' ||
+      l.mode === 'vat-exemption' ||
+      l.mode === 'import-certificate' ||
+      l.mode === 'tax-station'
   ).length;
   const bulkChecksCount = logs.filter((l) => l.mode === 'bulk').length;
 
@@ -75,6 +83,12 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({
         return { label: 'PIN Verify', icon: <ShieldCheck className="w-4 h-4 text-emerald-500" /> };
       case 'obligations':
         return { label: 'Obligations', icon: <FileCheck2 className="w-4 h-4 text-[#0BA4DB]" /> };
+      case 'vat-exemption':
+        return { label: 'VAT Exemption', icon: <FileBadge2 className="w-4 h-4 text-emerald-600" /> };
+      case 'import-certificate':
+        return { label: 'Import Certificate', icon: <PackageCheck className="w-4 h-4 text-[#F6821F]" /> };
+      case 'tax-station':
+        return { label: 'Tax Station', icon: <MapPin className="w-4 h-4 text-[#0BA4DB]" /> };
       case 'pocket':
         return { label: 'PIN Pocket', icon: <Wallet className="w-4 h-4 text-amber-500" /> };
       case 'bulk':

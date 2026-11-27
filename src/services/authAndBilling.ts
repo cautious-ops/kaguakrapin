@@ -7,6 +7,7 @@ import {
   CreditsSummary,
   DatabaseTestResult,
   DeveloperApiKeyRecord,
+  FeatureFlags,
   PaymentTransaction,
   PublicAuthConfig,
   SavedPinRecord,
@@ -706,4 +707,64 @@ export async function revokeAdminApiKey(id: string): Promise<void> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message || 'Failed to revoke API key.');
+}
+
+export async function updateVatExemptionLiveStatus(live: boolean): Promise<{
+  ok: boolean;
+  features: FeatureFlags;
+}> {
+  const res = await fetch('/api/admin/vat-exemption/status', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({ live }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to update VAT Exemption visibility status.');
+  }
+  return data;
+}
+
+export async function updateImportCertificateLiveStatus(live: boolean): Promise<{
+  ok: boolean;
+  features: FeatureFlags;
+}> {
+  const res = await fetch('/api/admin/import-certificate/status', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({ live }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to update Import Certificate visibility status.');
+  }
+  return data;
+}
+
+export async function updateTaxStationLiveStatus(live: boolean): Promise<{
+  ok: boolean;
+  features: FeatureFlags;
+}> {
+  const res = await fetch('/api/admin/tax-station/status', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({ live }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to update Tax Station visibility status.');
+  }
+  return data;
 }

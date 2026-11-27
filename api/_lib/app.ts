@@ -4,6 +4,9 @@ import dotenv from 'dotenv';
 import {
   generateDeterministicTaxpayer,
   generateDeterministicPinVerification,
+  generateDeterministicVatExemption,
+  generateDeterministicImportCertificate,
+  generateDeterministicTaxStation,
 } from './kraMockData';
 import {
   ADMIN_EMAIL,
@@ -61,6 +64,10 @@ import {
   getDatabaseBackendInfo,
   getDatabaseSyncStatus,
   testDatabasePersistenceRoundtrip,
+  getFeatureFlags,
+  setVatExemptionLive,
+  setImportCertificateLive,
+  setTaxStationLive,
 } from './store';
 import {
   getOrCreateVapidKeys,
@@ -796,6 +803,7 @@ app.get('/api/auth/config', async (req, res) => {
     callbackUrl: `${baseOrigin}/auth/callback`,
     paymentCallbackUrl: `${baseOrigin}/payment/callback`,
     githubRepoUrl: (process.env.GITHUB_TEMPLATE_REPO || '').trim() || null,
+    features: getFeatureFlags(),
     setupStatus: isAdmin
       ? {
           loginDomain: Boolean(loginCfg.domain),
@@ -804,6 +812,27 @@ app.get('/api/auth/config', async (req, res) => {
           paystackSecretKey: Boolean(paystack.secretKey),
           paystackPublicKey: Boolean(paystack.publicKey),
           kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
+          vatKeysSaved: Boolean(
+            (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET)) ||
+              (kraPin.key && kraPin.secret)
+          ),
+          importCertKeysSaved: Boolean(
+            (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET)) ||
+              (kraPin.key && kraPin.secret)
+          ),
+          taxStationKeysSaved: Boolean(
+            (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
+              cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
+              (cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY) &&
+                cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET)) ||
+              (kraPin.key && kraPin.secret)
+          ),
           developerApiKeys: getConfiguredDeveloperKeys().length > 0 || getAllDeveloperApiKeys().length > 0,
           cloudPersistence: isCloudPersistenceConfigured(),
           databaseBackend: dbBackend,
@@ -1281,6 +1310,27 @@ app.get('/api/admin/overview', async (req, res) => {
       paystackSecretKey: Boolean(paystack.secretKey),
       paystackPublicKey: Boolean(paystack.publicKey),
       kraKeysSaved: Boolean(kraId.key && kraId.secret && kraPin.key && kraPin.secret),
+      vatKeysSaved: Boolean(
+        (cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET)) ||
+          (kraPin.key && kraPin.secret)
+      ),
+      importCertKeysSaved: Boolean(
+        (cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET)) ||
+          (kraPin.key && kraPin.secret)
+      ),
+      taxStationKeysSaved: Boolean(
+        (cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY) &&
+          cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET)) ||
+          (cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY) &&
+            cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET)) ||
+          (kraPin.key && kraPin.secret)
+      ),
       developerApiKeys: getConfiguredDeveloperKeys().length > 0 || getAllDeveloperApiKeys().length > 0,
       cloudPersistence: isCloudPersistenceConfigured(),
       databaseBackend: dbBackend,
@@ -1307,6 +1357,96 @@ app.post('/api/admin/db-test', async (req, res) => {
   return res.json({
     ...result,
     syncStatus: getDatabaseSyncStatus(),
+  });
+});
+
+// Toggle VAT Exemption Checker pre-live / public status (Admin Only)
+app.post('/api/admin/vat-exemption/status', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Administrator access is restricted.',
+    });
+  }
+
+  const nextLive = Boolean(req.body?.live);
+  const updated = setVatExemptionLive(nextLive, user.email);
+  trackCustomerFromRequest(req, {
+    user,
+    action: 'vat_exemption',
+    status: nextLive ? 'LIVE_ENABLED' : 'ADMIN_TEST_ONLY',
+    detail: nextLive
+      ? 'Admin published VAT Exemption Checker live for all users'
+      : 'Admin switched VAT Exemption Checker back to Admin-only testing',
+  });
+  await flushPersistence();
+  return res.json({
+    ok: true,
+    features: updated,
+  });
+});
+
+// Toggle Import Certificate Checker pre-live / public status (Admin Only)
+app.post('/api/admin/import-certificate/status', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Administrator access is restricted.',
+    });
+  }
+
+  const nextLive = Boolean(req.body?.live);
+  const updated = setImportCertificateLive(nextLive, user.email);
+  trackCustomerFromRequest(req, {
+    user,
+    action: 'import_certificate',
+    status: nextLive ? 'LIVE_ENABLED' : 'ADMIN_TEST_ONLY',
+    detail: nextLive
+      ? 'Admin published Import Certificate Checker live for all users'
+      : 'Admin switched Import Certificate Checker back to Admin-only testing',
+  });
+  await flushPersistence();
+  return res.json({
+    ok: true,
+    features: updated,
+  });
+});
+
+// Toggle Tax Station Checker pre-live / public status (Admin Only)
+app.post('/api/admin/tax-station/status', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const user = requireAuthenticatedUser(req, res);
+  if (!user) return;
+
+  if (!isAdminEmail(user.email)) {
+    return res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Administrator access is restricted.',
+    });
+  }
+
+  const nextLive = Boolean(req.body?.live);
+  const updated = setTaxStationLive(nextLive, user.email);
+  trackCustomerFromRequest(req, {
+    user,
+    action: 'tax_station',
+    status: nextLive ? 'LIVE_ENABLED' : 'ADMIN_TEST_ONLY',
+    detail: nextLive
+      ? 'Admin published Know KRA Tax Service Office (Tax Station) live for all users'
+      : 'Admin switched Tax Station Checker back to Admin-only testing',
+  });
+  await flushPersistence();
+  return res.json({
+    ok: true,
+    features: updated,
   });
 });
 
@@ -2896,6 +3036,1243 @@ app.post('/api/kra/obligations', async (req, res) => {
     return res.status(isMissingKeys ? 503 : 502).json({
       error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
       message: err.message || 'Error communicating with KRA server',
+    });
+  }
+});
+
+// Resolve credentials for KRA VAT Exemption Checker (supports Sandbox & Production)
+function getVatExemptionCredentials(
+  targetEnv: 'sandbox' | 'production',
+  customKey?: string,
+  customSecret?: string,
+  req?: express.Request
+): { key: string; secret: string; source: 'custom' | 'env-vat' | 'env-sandbox' | 'env-pin' | 'default' | 'none' } {
+  const cleanedCustomKey = cleanEnvValue(customKey);
+  const cleanedCustomSecret = cleanEnvValue(customSecret);
+  if (cleanedCustomKey && cleanedCustomSecret) {
+    return { key: cleanedCustomKey, secret: cleanedCustomSecret, source: 'custom' };
+  }
+
+  if (targetEnv === 'sandbox') {
+    const sbxVatKey = cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_KEY);
+    const sbxVatSecret = cleanEnvValue(process.env.KRA_SANDBOX_VAT_CONSUMER_SECRET);
+    if (sbxVatKey && sbxVatSecret) {
+      return { key: sbxVatKey, secret: sbxVatSecret, source: 'env-sandbox' };
+    }
+    const sbxKey = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_KEY);
+    const sbxSecret = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_SECRET);
+    if (sbxKey && sbxSecret) {
+      return { key: sbxKey, secret: sbxSecret, source: 'env-sandbox' };
+    }
+  }
+
+  const vatKey = cleanEnvValue(process.env.KRA_VAT_CONSUMER_KEY);
+  const vatSecret = cleanEnvValue(process.env.KRA_VAT_CONSUMER_SECRET);
+  if (vatKey && vatSecret) {
+    return { key: vatKey, secret: vatSecret, source: 'env-vat' };
+  }
+
+  const pinCreds = getKraCredentials('pin', req);
+  if (pinCreds.key && pinCreds.secret) {
+    return {
+      key: pinCreds.key,
+      secret: pinCreds.secret,
+      source: pinCreds.isCustomEnv ? 'env-pin' : 'default',
+    };
+  }
+
+  return { key: '', secret: '', source: 'none' };
+}
+
+async function performVatExemptionCheck(opts: {
+  certNo: string;
+  targetEnv: 'sandbox' | 'production' | 'simulator';
+  customKey?: string;
+  customSecret?: string;
+  req?: express.Request;
+}) {
+  const cleanCert = opts.certNo.trim().toUpperCase();
+  const startedAt = Date.now();
+
+  if (opts.targetEnv === 'simulator') {
+    await new Promise((r) => setTimeout(r, 220));
+    const simResult = generateDeterministicVatExemption(cleanCert);
+    const isValid = simResult.response_code === '83000' || simResult.response_status === 'OK';
+    return {
+      ...simResult,
+      isValid,
+      _diagnostics: {
+        targetEnv: 'simulator' as const,
+        endpointUrl: 'local://kra-vat-exemption-simulator',
+        tokenOrigin: 'local-simulator',
+        credentialSource: 'simulator',
+        httpStatus: 200,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: simResult,
+      },
+    };
+  }
+
+  const baseOrigin =
+    opts.targetEnv === 'sandbox'
+      ? normalizeKraOrigin(process.env.KRA_SANDBOX_BASE_URL || 'https://sbx.kra.go.ke', 'https://sbx.kra.go.ke')
+      : getKraApiBaseUrl();
+  const endpointUrl = `${baseOrigin}/checker/v1/vatexemption`;
+
+  const creds = getVatExemptionCredentials(
+    opts.targetEnv,
+    opts.customKey,
+    opts.customSecret,
+    opts.req
+  );
+
+  if (!creds.key || !creds.secret) {
+    const err = new Error(
+      opts.targetEnv === 'sandbox'
+        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_VAT_CONSUMER_KEY / KRA_SANDBOX_VAT_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
+        : 'KRA VAT Consumer Key & Secret are required (KRA_VAT_CONSUMER_KEY / KRA_VAT_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+    );
+    (err as any).code = 'KRA_KEYS_REQUIRED';
+    throw err;
+  }
+
+  let lastGatewayError: Error | null = null;
+  const allowOwnerFallback = isOwnerDeploymentHost(opts.req) && creds.source !== 'custom';
+  let useDefaultPair = false;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const activeKey = useDefaultPair ? DEFAULT_KEYS.PIN_KEY : creds.key;
+    const activeSecret = useDefaultPair ? DEFAULT_KEYS.PIN_SECRET : creds.secret;
+    const tokenRes = await fetchTokenForPair(baseOrigin, activeKey, activeSecret, attempt > 0);
+    if (!tokenRes.token) {
+      lastGatewayError = new Error(
+        tokenRes.error || `Failed to generate KRA ${opts.targetEnv} OAuth Bearer token.`
+      );
+      if (allowOwnerFallback && !useDefaultPair && (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'KRA-PIN-Checker/1.4',
+        Authorization: `Bearer ${tokenRes.token}`,
+      },
+      body: JSON.stringify({
+        VatExemptionCertificateNo: cleanCert,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      if (response.status === 401 || response.status === 403) {
+        lastGatewayError = new Error(`KRA ${opts.targetEnv} gateway rejected Bearer token (HTTP ${response.status}).`);
+        continue;
+      }
+      throw new Error(`KRA ${opts.targetEnv} gateway returned non-JSON response (HTTP ${response.status}).`);
+    }
+
+    if (data?.fault?.faultstring) {
+      lastGatewayError = new Error(`KRA gateway error: ${data.fault.faultstring}`);
+      if (allowOwnerFallback && !useDefaultPair) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const payload = data?.data || data?.response || data || {};
+    const responseCode = String(
+      payload.response_code ?? payload.responseCode ?? payload.ErrorCode ?? data?.response_code ?? data?.ErrorCode ?? ''
+    ).trim();
+    const responseStatus = String(
+      payload.response_status ?? payload.responseStatus ?? (responseCode === '83000' ? 'OK' : responseCode ? 'NOK' : '')
+    ).trim();
+    const responseMessage = String(
+      payload.response_message ??
+        payload.responseMessage ??
+        payload.ErrorMessage ??
+        payload.errorMessage ??
+        payload.message ??
+        data?.message ??
+        ''
+    ).trim();
+
+    // Retry once on gateway auth failure if token cached stale or fallback available
+    if ((response.status === 401 || response.status === 403) && !responseCode && attempt === 0) {
+      if (allowOwnerFallback && !useDefaultPair && (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)) {
+        useDefaultPair = true;
+      }
+      continue;
+    }
+
+    if ((response.status === 401 || response.status === 403 || response.status >= 500) && !responseCode) {
+      const errDetail = responseMessage || data?.error || `HTTP ${response.status}`;
+      throw new Error(`KRA ${opts.targetEnv} API gateway error (${response.status}): ${errDetail}`);
+    }
+
+    const detailsObj =
+      payload.vatExemptionCertificateDetails ||
+      payload.VatExemptionCertificateDetails ||
+      data?.vatExemptionCertificateDetails ||
+      null;
+
+    const rawList = Array.isArray(detailsObj?.vatExemptionCheckerDtls)
+      ? detailsObj.vatExemptionCheckerDtls
+      : Array.isArray(detailsObj?.VatExemptionCheckerDtls)
+      ? detailsObj.VatExemptionCheckerDtls
+      : [];
+
+    const normalizedDetails = detailsObj
+      ? {
+          taxPayerName: String(
+            detailsObj.taxPayerName || detailsObj.TaxPayerName || detailsObj.taxpayerName || ''
+          ).trim(),
+          pinNo: String(detailsObj.pinNo || detailsObj.PinNo || detailsObj.pin || '').trim(),
+          vatExemptionCheckerDtls: rawList.map((row: any) => ({
+            certiNo: String(row?.certiNo ?? row?.CertiNo ?? '').trim(),
+            issueDt: String(row?.issueDt ?? row?.IssueDt ?? '').trim(),
+            statusFlag: String(row?.statusFlag ?? row?.StatusFlag ?? '').trim(),
+          })),
+        }
+      : null;
+
+    const isValid = responseCode === '83000' || (responseStatus.toUpperCase() === 'OK' && responseCode !== '83002');
+    const resolvedCode = responseCode || (isValid ? '83000' : response.ok ? '83002' : String(response.status));
+    const resolvedStatus = responseStatus || (isValid ? 'OK' : 'NOK');
+    const resolvedMessage =
+      responseMessage ||
+      (isValid ? 'Valid VAT Exemption Certificate' : 'Invalid VAT Exemption Certificate');
+
+    return {
+      response_message: resolvedMessage,
+      response_code: resolvedCode,
+      response_status: resolvedStatus,
+      vatExemptionCertificateDetails: normalizedDetails,
+      VatExemptionCertificateNo: cleanCert,
+      isValid,
+      isSimulated: false,
+      _diagnostics: {
+        targetEnv: opts.targetEnv,
+        endpointUrl,
+        tokenOrigin: baseOrigin,
+        credentialSource: useDefaultPair ? 'default-fallback' : creds.source,
+        httpStatus: response.status,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: data,
+      },
+    };
+  }
+
+  throw lastGatewayError || new Error(`Failed to query KRA VAT Exemption Checker (${opts.targetEnv}).`);
+}
+
+// KRA VAT Exemption Certificate Checker (Admin-only pre-live testing until Admin enables Go Live)
+app.post('/api/kra/vat-exemption', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const {
+    certificateNo,
+    VatExemptionCertificateNo,
+    mode = 'live',
+    targetEnv,
+    consumerKey,
+    consumerSecret,
+  } = req.body || {};
+
+  const rawCert =
+    typeof VatExemptionCertificateNo === 'string' && VatExemptionCertificateNo.trim()
+      ? VatExemptionCertificateNo
+      : typeof certificateNo === 'string'
+      ? certificateNo
+      : '';
+  const cleanCert = rawCert.trim().toUpperCase();
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanCert);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  const isAdmin = !authedUser.isGuest && isAdminEmail(authedUser.email);
+  const featureFlags = getFeatureFlags();
+
+  if (!featureFlags.vatExemptionLive && !isAdmin) {
+    return res.status(403).json({
+      error: 'FEATURE_IN_ADMIN_TEST',
+      message:
+        'VAT Exemption Certificate Checker is currently in Administrator pre-live testing and will be enabled for all users once approved.',
+    });
+  }
+
+  if (!cleanCert) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'VAT Exemption Certificate Number is required.',
+    });
+  }
+
+  if (cleanCert.length < 4 || cleanCert.length > 40 || !/^[A-Z0-9_-]+$/.test(cleanCert)) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Enter a valid VAT Exemption Certificate number (letters and numbers, e.g. 7434R22801A3K46).',
+    });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanCert)) {
+    await flushPersistence();
+    return;
+  }
+
+  let resolvedTargetEnv: 'sandbox' | 'production' | 'simulator' = mode === 'sandbox' ? 'simulator' : 'production';
+  if (isAdmin && (targetEnv === 'sandbox' || targetEnv === 'production' || targetEnv === 'simulator')) {
+    resolvedTargetEnv = targetEnv;
+  }
+
+  try {
+    const result = await performVatExemptionCheck({
+      certNo: cleanCert,
+      targetEnv: resolvedTargetEnv,
+      customKey: isAdmin && typeof consumerKey === 'string' ? consumerKey : undefined,
+      customSecret: isAdmin && typeof consumerSecret === 'string' ? consumerSecret : undefined,
+      req,
+    });
+
+    const apiKeyMeta = requestApiKeyMap.get(req);
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const ok = Boolean(result.isValid);
+    const taxpayerName = result.vatExemptionCertificateDetails?.taxPayerName || undefined;
+    const pinNo = result.vatExemptionCertificateDetails?.pinNo || undefined;
+    const certCount = result.vatExemptionCertificateDetails?.vatExemptionCheckerDtls?.length || 0;
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'vat_exemption',
+      input: cleanCert,
+      status: ok ? 'VALID_83000' : `INVALID_${result.response_code || '83002'}`,
+      detail: ok
+        ? `${taxpayerName || 'Verified'} (${pinNo || 'PIN'}) · ${certCount} cert(s) [${resolvedTargetEnv}]`
+        : `${result.response_message} (${result.response_code}) [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'vat_exemption_check',
+      title: isAdmin
+        ? `Admin VAT Exemption Test (${resolvedTargetEnv.toUpperCase()})`
+        : apiKeyMeta
+        ? 'API VAT Exemption Check'
+        : 'User Checked VAT Exemption',
+      message: `${updatedUser.email} checked cert ${cleanCert} → ${
+        ok ? `${taxpayerName || 'Valid'} (${pinNo || 'OK'})` : result.response_message
+      }`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanCert,
+      status: ok ? 'SUCCESS' : 'INVALID',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'vat-exemption',
+      input: cleanCert,
+      success: ok,
+      resultTitle: ok
+        ? `${taxpayerName || 'Valid VAT Exemption'} (${result.response_code})`
+        : `Invalid Certificate (${result.response_code})`,
+      resultDetail: ok
+        ? `${pinNo ? `PIN: ${pinNo} · ` : ''}${certCount} exemption record(s)${apiKeyMeta ? ` · via ${apiKeyMeta.label}` : ''}`
+        : result.response_message,
+      pin: pinNo,
+      taxpayerName,
+      status: result.response_status,
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+
+    const { _diagnostics, ...publicResult } = result;
+    return res.json({
+      ...publicResult,
+      ...(isAdmin ? { _diagnostics } : {}),
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('VAT Exemption Check Error:', err.message);
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'vat_exemption',
+      input: cleanCert,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: `${err.message || 'Gateway error'} [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res.status(isMissingKeys ? 503 : 502).json({
+      error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
+      message: err.message || 'Error communicating with KRA VAT Exemption server',
+    });
+  }
+});
+
+// Resolve credentials for KRA Import Certificate Checker by PIN (supports Sandbox & Production)
+function getImportCertificateCredentials(
+  targetEnv: 'sandbox' | 'production',
+  customKey?: string,
+  customSecret?: string,
+  req?: express.Request
+): {
+  key: string;
+  secret: string;
+  source: 'custom' | 'env-import' | 'env-sandbox' | 'env-pin' | 'default' | 'none';
+} {
+  const cleanedCustomKey = cleanEnvValue(customKey);
+  const cleanedCustomSecret = cleanEnvValue(customSecret);
+  if (cleanedCustomKey && cleanedCustomSecret) {
+    return { key: cleanedCustomKey, secret: cleanedCustomSecret, source: 'custom' };
+  }
+
+  if (targetEnv === 'sandbox') {
+    const sbxImportKey = cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_KEY);
+    const sbxImportSecret = cleanEnvValue(process.env.KRA_SANDBOX_IMPORT_CONSUMER_SECRET);
+    if (sbxImportKey && sbxImportSecret) {
+      return { key: sbxImportKey, secret: sbxImportSecret, source: 'env-sandbox' };
+    }
+    const sbxKey = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_KEY);
+    const sbxSecret = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_SECRET);
+    if (sbxKey && sbxSecret) {
+      return { key: sbxKey, secret: sbxSecret, source: 'env-sandbox' };
+    }
+  }
+
+  const importKey = cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_KEY);
+  const importSecret = cleanEnvValue(process.env.KRA_IMPORT_CONSUMER_SECRET);
+  if (importKey && importSecret) {
+    return { key: importKey, secret: importSecret, source: 'env-import' };
+  }
+
+  const pinCreds = getKraCredentials('pin', req);
+  if (pinCreds.key && pinCreds.secret) {
+    return {
+      key: pinCreds.key,
+      secret: pinCreds.secret,
+      source: pinCreds.isCustomEnv ? 'env-pin' : 'default',
+    };
+  }
+
+  return { key: '', secret: '', source: 'none' };
+}
+
+async function performImportCertificateCheck(opts: {
+  pinNo: string;
+  targetEnv: 'sandbox' | 'production' | 'simulator';
+  customKey?: string;
+  customSecret?: string;
+  req?: express.Request;
+}) {
+  const cleanPin = opts.pinNo.trim().toUpperCase();
+  const startedAt = Date.now();
+
+  if (opts.targetEnv === 'simulator') {
+    await new Promise((r) => setTimeout(r, 220));
+    const simResult = generateDeterministicImportCertificate(cleanPin);
+    const isValid = simResult.response_code === '83000' || simResult.response_status === 'OK';
+    return {
+      ...simResult,
+      isValid,
+      _diagnostics: {
+        targetEnv: 'simulator' as const,
+        endpointUrl: 'local://kra-import-certificate-simulator',
+        tokenOrigin: 'local-simulator',
+        credentialSource: 'simulator',
+        httpStatus: 200,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: simResult,
+      },
+    };
+  }
+
+  const baseOrigin =
+    opts.targetEnv === 'sandbox'
+      ? normalizeKraOrigin(process.env.KRA_SANDBOX_BASE_URL || 'https://sbx.kra.go.ke', 'https://sbx.kra.go.ke')
+      : getKraApiBaseUrl();
+  const endpointUrl = `${baseOrigin}/cbc/checker/v1/importcertificate/pin`;
+
+  const creds = getImportCertificateCredentials(
+    opts.targetEnv,
+    opts.customKey,
+    opts.customSecret,
+    opts.req
+  );
+
+  if (!creds.key || !creds.secret) {
+    const err = new Error(
+      opts.targetEnv === 'sandbox'
+        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_IMPORT_CONSUMER_KEY / KRA_SANDBOX_IMPORT_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
+        : 'KRA Import Certificate Consumer Key & Secret are required (KRA_IMPORT_CONSUMER_KEY / KRA_IMPORT_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+    );
+    (err as any).code = 'KRA_KEYS_REQUIRED';
+    throw err;
+  }
+
+  let lastGatewayError: Error | null = null;
+  const allowOwnerFallback = isOwnerDeploymentHost(opts.req) && creds.source !== 'custom';
+  let useDefaultPair = false;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const activeKey = useDefaultPair ? DEFAULT_KEYS.PIN_KEY : creds.key;
+    const activeSecret = useDefaultPair ? DEFAULT_KEYS.PIN_SECRET : creds.secret;
+    const tokenRes = await fetchTokenForPair(baseOrigin, activeKey, activeSecret, attempt > 0);
+    if (!tokenRes.token) {
+      lastGatewayError = new Error(
+        tokenRes.error || `Failed to generate KRA ${opts.targetEnv} OAuth Bearer token.`
+      );
+      if (
+        allowOwnerFallback &&
+        !useDefaultPair &&
+        (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)
+      ) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'KRA-PIN-Checker/1.4',
+        Authorization: `Bearer ${tokenRes.token}`,
+      },
+      body: JSON.stringify({
+        pin_no: cleanPin,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      if (response.status === 401 || response.status === 403) {
+        lastGatewayError = new Error(
+          `KRA ${opts.targetEnv} gateway rejected Bearer token (HTTP ${response.status}).`
+        );
+        continue;
+      }
+      throw new Error(`KRA ${opts.targetEnv} gateway returned non-JSON response (HTTP ${response.status}).`);
+    }
+
+    if (data?.fault?.faultstring) {
+      lastGatewayError = new Error(`KRA gateway error: ${data.fault.faultstring}`);
+      if (allowOwnerFallback && !useDefaultPair) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const payload = data?.data || data?.response || data || {};
+    const responseCode = String(
+      payload.response_code ?? payload.responseCode ?? payload.ErrorCode ?? data?.response_code ?? data?.ErrorCode ?? ''
+    ).trim();
+    const responseStatus = String(
+      payload.response_status ?? payload.responseStatus ?? (responseCode === '83000' ? 'OK' : responseCode ? 'NOK' : '')
+    ).trim();
+    const responseMessage = String(
+      payload.response_message ??
+        payload.responseMessage ??
+        payload.ErrorMessage ??
+        payload.errorMessage ??
+        payload.message ??
+        data?.message ??
+        ''
+    ).trim();
+
+    if ((response.status === 401 || response.status === 403) && !responseCode && attempt === 0) {
+      if (
+        allowOwnerFallback &&
+        !useDefaultPair &&
+        (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)
+      ) {
+        useDefaultPair = true;
+      }
+      continue;
+    }
+
+    if ((response.status === 401 || response.status === 403 || response.status >= 500) && !responseCode) {
+      const errDetail = responseMessage || data?.error || `HTTP ${response.status}`;
+      throw new Error(`KRA ${opts.targetEnv} API gateway error (${response.status}): ${errDetail}`);
+    }
+
+    const detailsObj =
+      payload.importCertificate_Dtls ||
+      payload.importCertificateDtls ||
+      payload.ImportCertificate_Dtls ||
+      data?.importCertificate_Dtls ||
+      null;
+
+    const rawList = Array.isArray(detailsObj?.importCertDtls)
+      ? detailsObj.importCertDtls
+      : Array.isArray(detailsObj?.ImportCertDtls)
+      ? detailsObj.ImportCertDtls
+      : [];
+
+    const normalizedDetails = detailsObj
+      ? {
+          taxPayerName: String(
+            detailsObj.taxPayerName || detailsObj.TaxPayerName || detailsObj.taxpayerName || ''
+          ).trim(),
+          pinNo: String(detailsObj.pinNo || detailsObj.PinNo || detailsObj.pin_no || cleanPin).trim(),
+          importCertDtls: rawList.map((row: any) => ({
+            certiNo: String(row?.certiNo ?? row?.CertiNo ?? '').trim(),
+            issueDt: String(row?.issueDt ?? row?.IssueDt ?? '').trim(),
+            statusFlag: String(row?.statusFlag ?? row?.StatusFlag ?? '').trim(),
+            productCode: String(row?.productCode ?? row?.ProductCode ?? '').trim(),
+          })),
+        }
+      : null;
+
+    const isValid =
+      responseCode === '83000' || (responseStatus.toUpperCase() === 'OK' && responseCode !== '83002');
+    const resolvedCode = responseCode || (isValid ? '83000' : response.ok ? '83002' : String(response.status));
+    const resolvedStatus = responseStatus || (isValid ? 'OK' : 'NOK');
+    const resolvedMessage =
+      responseMessage ||
+      (isValid ? 'Valid Import Certificate' : 'Invalid Import Certificate');
+
+    return {
+      response_message: resolvedMessage,
+      response_code: resolvedCode,
+      response_status: resolvedStatus,
+      importCertificate_Dtls: normalizedDetails,
+      pin_no: cleanPin,
+      isValid,
+      isSimulated: false,
+      _diagnostics: {
+        targetEnv: opts.targetEnv,
+        endpointUrl,
+        tokenOrigin: baseOrigin,
+        credentialSource: useDefaultPair ? 'default-fallback' : creds.source,
+        httpStatus: response.status,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: data,
+      },
+    };
+  }
+
+  throw lastGatewayError || new Error(`Failed to query KRA Import Certificate Checker (${opts.targetEnv}).`);
+}
+
+// KRA Import Certificate Checker by PIN (Admin-only pre-live testing until Admin enables Go Live)
+app.post('/api/kra/import-certificate', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const {
+    pin_no,
+    pinNo,
+    pin,
+    mode = 'live',
+    targetEnv,
+    consumerKey,
+    consumerSecret,
+  } = req.body || {};
+
+  const rawPin =
+    typeof pin_no === 'string' && pin_no.trim()
+      ? pin_no
+      : typeof pinNo === 'string' && pinNo.trim()
+      ? pinNo
+      : typeof pin === 'string'
+      ? pin
+      : '';
+  const cleanPin = rawPin.trim().toUpperCase();
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanPin);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  const isAdmin = !authedUser.isGuest && isAdminEmail(authedUser.email);
+  const featureFlags = getFeatureFlags();
+
+  if (!featureFlags.importCertificateLive && !isAdmin) {
+    return res.status(403).json({
+      error: 'FEATURE_IN_ADMIN_TEST',
+      message:
+        'Import Certificate Checker is currently in Administrator pre-live testing and will be enabled for all users once approved.',
+    });
+  }
+
+  if (!cleanPin) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'KRA PIN number (pin_no) is required.',
+    });
+  }
+
+  if (!/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Enter a valid 11-character KRA PIN starting with A or P (e.g. P560500026Y).',
+    });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanPin)) {
+    await flushPersistence();
+    return;
+  }
+
+  let resolvedTargetEnv: 'sandbox' | 'production' | 'simulator' = mode === 'sandbox' ? 'simulator' : 'production';
+  if (isAdmin && (targetEnv === 'sandbox' || targetEnv === 'production' || targetEnv === 'simulator')) {
+    resolvedTargetEnv = targetEnv;
+  }
+
+  try {
+    const result = await performImportCertificateCheck({
+      pinNo: cleanPin,
+      targetEnv: resolvedTargetEnv,
+      customKey: isAdmin && typeof consumerKey === 'string' ? consumerKey : undefined,
+      customSecret: isAdmin && typeof consumerSecret === 'string' ? consumerSecret : undefined,
+      req,
+    });
+
+    const apiKeyMeta = requestApiKeyMap.get(req);
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const ok = Boolean(result.isValid);
+    const taxpayerName = result.importCertificate_Dtls?.taxPayerName || undefined;
+    const pinOut = result.importCertificate_Dtls?.pinNo || cleanPin;
+    const certCount = result.importCertificate_Dtls?.importCertDtls?.length || 0;
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'import_certificate',
+      input: cleanPin,
+      status: ok ? 'VALID_83000' : `INVALID_${result.response_code || '83002'}`,
+      detail: ok
+        ? `${taxpayerName || 'Verified'} (${pinOut}) · ${certCount} import cert(s) [${resolvedTargetEnv}]`
+        : `${result.response_message} (${result.response_code}) [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'import_certificate_check',
+      title: isAdmin
+        ? `Admin Import Certificate Test (${resolvedTargetEnv.toUpperCase()})`
+        : apiKeyMeta
+        ? 'API Import Certificate Check'
+        : 'User Checked Import Certificate',
+      message: `${updatedUser.email} checked PIN ${cleanPin} → ${
+        ok ? `${taxpayerName || 'Valid'} (${certCount} certs)` : result.response_message
+      }`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanPin,
+      status: ok ? 'SUCCESS' : 'INVALID',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'import-certificate',
+      input: cleanPin,
+      success: ok,
+      resultTitle: ok
+        ? `${taxpayerName || 'Valid Import Certificate'} (${result.response_code})`
+        : `Invalid Import Certificate (${result.response_code})`,
+      resultDetail: ok
+        ? `${certCount} import certificate(s) found${apiKeyMeta ? ` · via ${apiKeyMeta.label}` : ''}`
+        : result.response_message,
+      pin: pinOut,
+      taxpayerName,
+      status: result.response_status,
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+
+    const { _diagnostics, ...publicResult } = result;
+    return res.json({
+      ...publicResult,
+      ...(isAdmin ? { _diagnostics } : {}),
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('Import Certificate Check Error:', err.message);
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'import_certificate',
+      input: cleanPin,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: `${err.message || 'Gateway error'} [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res.status(isMissingKeys ? 503 : 502).json({
+      error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
+      message: err.message || 'Error communicating with KRA Import Certificate server',
+    });
+  }
+});
+
+// Resolve credentials for KRA Know Tax Service Office / Station Checker (supports Sandbox & Production)
+function getTaxStationCredentials(
+  targetEnv: 'sandbox' | 'production',
+  customKey?: string,
+  customSecret?: string,
+  req?: express.Request
+): {
+  key: string;
+  secret: string;
+  source: 'custom' | 'env-station' | 'env-sandbox' | 'env-pin' | 'default' | 'none';
+} {
+  const cleanedCustomKey = cleanEnvValue(customKey);
+  const cleanedCustomSecret = cleanEnvValue(customSecret);
+  if (cleanedCustomKey && cleanedCustomSecret) {
+    return { key: cleanedCustomKey, secret: cleanedCustomSecret, source: 'custom' };
+  }
+
+  if (targetEnv === 'sandbox') {
+    const sbxStationKey = cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_KEY);
+    const sbxStationSecret = cleanEnvValue(process.env.KRA_SANDBOX_STATION_CONSUMER_SECRET);
+    if (sbxStationKey && sbxStationSecret) {
+      return { key: sbxStationKey, secret: sbxStationSecret, source: 'env-sandbox' };
+    }
+    const sbxKey = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_KEY);
+    const sbxSecret = cleanEnvValue(process.env.KRA_SANDBOX_CONSUMER_SECRET);
+    if (sbxKey && sbxSecret) {
+      return { key: sbxKey, secret: sbxSecret, source: 'env-sandbox' };
+    }
+  }
+
+  const stationKey = cleanEnvValue(process.env.KRA_STATION_CONSUMER_KEY);
+  const stationSecret = cleanEnvValue(process.env.KRA_STATION_CONSUMER_SECRET);
+  if (stationKey && stationSecret) {
+    return { key: stationKey, secret: stationSecret, source: 'env-station' };
+  }
+
+  const pinCreds = getKraCredentials('pin', req);
+  if (pinCreds.key && pinCreds.secret) {
+    return {
+      key: pinCreds.key,
+      secret: pinCreds.secret,
+      source: pinCreds.isCustomEnv ? 'env-pin' : 'default',
+    };
+  }
+
+  return { key: '', secret: '', source: 'none' };
+}
+
+async function performTaxStationCheck(opts: {
+  kraPin: string;
+  targetEnv: 'sandbox' | 'production' | 'simulator';
+  customKey?: string;
+  customSecret?: string;
+  req?: express.Request;
+}) {
+  const cleanPin = opts.kraPin.trim().toUpperCase();
+  const startedAt = Date.now();
+
+  if (opts.targetEnv === 'simulator') {
+    await new Promise((r) => setTimeout(r, 220));
+    const simResult = generateDeterministicTaxStation(cleanPin);
+    const isValid = simResult.ResponseCode === '84000' || simResult.Status === 'OK';
+    return {
+      ...simResult,
+      isValid,
+      _diagnostics: {
+        targetEnv: 'simulator' as const,
+        endpointUrl: 'local://kra-tax-station-simulator',
+        tokenOrigin: 'local-simulator',
+        credentialSource: 'simulator',
+        httpStatus: 200,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: simResult,
+      },
+    };
+  }
+
+  const baseOrigin =
+    opts.targetEnv === 'sandbox'
+      ? normalizeKraOrigin(process.env.KRA_SANDBOX_BASE_URL || 'https://sbx.kra.go.ke', 'https://sbx.kra.go.ke')
+      : getKraApiBaseUrl();
+  const endpointUrl = `${baseOrigin}/dtd/checker/v1/station`;
+
+  const creds = getTaxStationCredentials(
+    opts.targetEnv,
+    opts.customKey,
+    opts.customSecret,
+    opts.req
+  );
+
+  if (!creds.key || !creds.secret) {
+    const err = new Error(
+      opts.targetEnv === 'sandbox'
+        ? 'KRA Sandbox Consumer Key & Secret are required. Add KRA_SANDBOX_STATION_CONSUMER_KEY / KRA_SANDBOX_STATION_CONSUMER_SECRET or paste temporary Sandbox credentials in the Admin tester.'
+        : 'KRA Tax Station Consumer Key & Secret are required (KRA_STATION_CONSUMER_KEY / KRA_STATION_CONSUMER_SECRET or KRA_PIN_CONSUMER_KEY / SECRET).'
+    );
+    (err as any).code = 'KRA_KEYS_REQUIRED';
+    throw err;
+  }
+
+  let lastGatewayError: Error | null = null;
+  const allowOwnerFallback = isOwnerDeploymentHost(opts.req) && creds.source !== 'custom';
+  let useDefaultPair = false;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const activeKey = useDefaultPair ? DEFAULT_KEYS.PIN_KEY : creds.key;
+    const activeSecret = useDefaultPair ? DEFAULT_KEYS.PIN_SECRET : creds.secret;
+    const tokenRes = await fetchTokenForPair(baseOrigin, activeKey, activeSecret, attempt > 0);
+    if (!tokenRes.token) {
+      lastGatewayError = new Error(
+        tokenRes.error || `Failed to generate KRA ${opts.targetEnv} OAuth Bearer token.`
+      );
+      if (
+        allowOwnerFallback &&
+        !useDefaultPair &&
+        (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)
+      ) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'KRA-PIN-Checker/1.4',
+        Authorization: `Bearer ${tokenRes.token}`,
+      },
+      body: JSON.stringify({
+        kraPin: cleanPin,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      if (response.status === 401 || response.status === 403) {
+        lastGatewayError = new Error(
+          `KRA ${opts.targetEnv} gateway rejected Bearer token (HTTP ${response.status}).`
+        );
+        continue;
+      }
+      throw new Error(`KRA ${opts.targetEnv} gateway returned non-JSON response (HTTP ${response.status}).`);
+    }
+
+    if (data?.fault?.faultstring) {
+      lastGatewayError = new Error(`KRA gateway error: ${data.fault.faultstring}`);
+      if (allowOwnerFallback && !useDefaultPair) {
+        useDefaultPair = true;
+        continue;
+      }
+      throw lastGatewayError;
+    }
+
+    const payload = data?.data || data?.response || data || {};
+    const responseCode = String(
+      payload.ResponseCode ??
+        payload.responseCode ??
+        payload.response_code ??
+        payload.ErrorCode ??
+        data?.ResponseCode ??
+        data?.ErrorCode ??
+        ''
+    ).trim();
+    const responseStatus = String(
+      payload.Status ??
+        payload.status ??
+        payload.response_status ??
+        (responseCode === '84000' ? 'OK' : responseCode ? 'NOK' : '')
+    ).trim();
+    const responseMessage = String(
+      payload.Message ??
+        payload.message ??
+        payload.ErrorMessage ??
+        payload.errorMessage ??
+        payload.response_message ??
+        data?.Message ??
+        data?.ErrorMessage ??
+        data?.message ??
+        ''
+    ).trim();
+
+    if ((response.status === 401 || response.status === 403) && !responseCode && attempt === 0) {
+      if (
+        allowOwnerFallback &&
+        !useDefaultPair &&
+        (activeKey !== DEFAULT_KEYS.PIN_KEY || activeSecret !== DEFAULT_KEYS.PIN_SECRET)
+      ) {
+        useDefaultPair = true;
+      }
+      continue;
+    }
+
+    if ((response.status === 401 || response.status === 403 || response.status >= 500) && !responseCode) {
+      const errDetail = responseMessage || data?.error || `HTTP ${response.status}`;
+      throw new Error(`KRA ${opts.targetEnv} API gateway error (${response.status}): ${errDetail}`);
+    }
+
+    const stationObj =
+      payload.STATIONDATA ||
+      payload.stationData ||
+      payload.StationData ||
+      data?.STATIONDATA ||
+      null;
+
+    const normalizedStation = stationObj
+      ? {
+          kraPin: String(stationObj.kraPin || stationObj.KRAPIN || stationObj.pinNo || cleanPin).trim(),
+          stationName: String(stationObj.stationName || stationObj.StationName || stationObj.station || '').trim(),
+        }
+      : null;
+
+    const isValid =
+      responseCode === '84000' || (responseStatus.toUpperCase() === 'OK' && responseCode !== '84002');
+    const resolvedCode = responseCode || (isValid ? '84000' : response.ok ? '84002' : String(response.status));
+    const resolvedStatus = responseStatus || (isValid ? 'OK' : 'NOK');
+    const resolvedMessage =
+      responseMessage ||
+      (isValid ? 'Station Name is sent successfully' : 'Inactive / Wrong PIN');
+
+    return {
+      ResponseCode: resolvedCode,
+      Message: resolvedMessage,
+      Status: resolvedStatus,
+      STATIONDATA: normalizedStation,
+      kraPin: cleanPin,
+      isValid,
+      isSimulated: false,
+      _diagnostics: {
+        targetEnv: opts.targetEnv,
+        endpointUrl,
+        tokenOrigin: baseOrigin,
+        credentialSource: useDefaultPair ? 'default-fallback' : creds.source,
+        httpStatus: response.status,
+        latencyMs: Date.now() - startedAt,
+        rawResponse: data,
+      },
+    };
+  }
+
+  throw lastGatewayError || new Error(`Failed to query KRA Tax Station Checker (${opts.targetEnv}).`);
+}
+
+// KRA Know Tax Service Office / Station Checker (Admin-only pre-live testing until Admin enables Go Live)
+app.post('/api/kra/tax-station', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const {
+    kraPin,
+    pin,
+    pin_no,
+    mode = 'live',
+    targetEnv,
+    consumerKey,
+    consumerSecret,
+  } = req.body || {};
+
+  const rawPin =
+    typeof kraPin === 'string' && kraPin.trim()
+      ? kraPin
+      : typeof pin === 'string' && pin.trim()
+      ? pin
+      : typeof pin_no === 'string'
+      ? pin_no
+      : '';
+  const cleanPin = rawPin.trim().toUpperCase();
+
+  const authedUser = requireAuthenticatedUser(req, res, cleanPin);
+  if (!authedUser) {
+    await flushPersistence();
+    return;
+  }
+
+  const isAdmin = !authedUser.isGuest && isAdminEmail(authedUser.email);
+  const featureFlags = getFeatureFlags();
+
+  if (!featureFlags.taxStationLive && !isAdmin) {
+    return res.status(403).json({
+      error: 'FEATURE_IN_ADMIN_TEST',
+      message:
+        'Tax Station Checker is currently in Administrator pre-live testing and will be enabled for all users once approved.',
+    });
+  }
+
+  if (!cleanPin) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'KRA PIN number (kraPin) is required.',
+    });
+  }
+
+  if (!/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Enter a valid 11-character KRA PIN starting with A or P (e.g. A744610021G).',
+    });
+  }
+
+  if (!requireCheckCredits(authedUser, res, req, cleanPin)) {
+    await flushPersistence();
+    return;
+  }
+
+  let resolvedTargetEnv: 'sandbox' | 'production' | 'simulator' = mode === 'sandbox' ? 'simulator' : 'production';
+  if (isAdmin && (targetEnv === 'sandbox' || targetEnv === 'production' || targetEnv === 'simulator')) {
+    resolvedTargetEnv = targetEnv;
+  }
+
+  try {
+    const result = await performTaxStationCheck({
+      kraPin: cleanPin,
+      targetEnv: resolvedTargetEnv,
+      customKey: isAdmin && typeof consumerKey === 'string' ? consumerKey : undefined,
+      customSecret: isAdmin && typeof consumerSecret === 'string' ? consumerSecret : undefined,
+      req,
+    });
+
+    const apiKeyMeta = requestApiKeyMap.get(req);
+    let updatedUser = authedUser;
+    if (!apiKeyMeta) {
+      const deduction = consumeCheckCredit(authedUser.sub, 1);
+      updatedUser = deduction.ok ? deduction.user : authedUser;
+    }
+    const updatedCredits = getUserCreditsSummary(updatedUser);
+    const refreshedToken = issueUserSessionToken(updatedUser);
+    if (!apiKeyMeta) {
+      setSessionCookie(res, refreshedToken, req);
+    }
+
+    const ok = Boolean(result.isValid);
+    const stationName = result.STATIONDATA?.stationName || undefined;
+    const pinOut = result.STATIONDATA?.kraPin || cleanPin;
+
+    trackCustomerFromRequest(req, {
+      user: updatedUser,
+      action: apiKeyMeta ? 'api_check' : 'tax_station',
+      input: cleanPin,
+      status: ok ? 'VALID_84000' : `INVALID_${result.ResponseCode || '84002'}`,
+      detail: ok
+        ? `${pinOut} → ${stationName || 'Station Verified'} [${resolvedTargetEnv}]`
+        : `${result.Message} (${result.ResponseCode}) [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+      incrementCompleted: true,
+    });
+
+    recordAdminNotification({
+      type: apiKeyMeta ? 'api_check' : 'tax_station_check',
+      title: isAdmin
+        ? `Admin Tax Station Test (${resolvedTargetEnv.toUpperCase()})`
+        : apiKeyMeta
+        ? 'API Tax Station Check'
+        : 'User Checked Tax Station',
+      message: `${updatedUser.email} checked PIN ${cleanPin} → ${
+        ok ? stationName || 'Station found' : result.Message
+      }`,
+      actorName: updatedUser.name,
+      actorEmail: updatedUser.email,
+      actorSub: updatedUser.sub,
+      input: cleanPin,
+      status: ok ? 'SUCCESS' : 'INVALID',
+    });
+
+    addUserActivityLog(updatedUser.sub, {
+      mode: 'tax-station',
+      input: cleanPin,
+      success: ok,
+      resultTitle: ok
+        ? `${stationName || 'Tax Station Found'} (${result.ResponseCode})`
+        : `Invalid / Inactive PIN (${result.ResponseCode})`,
+      resultDetail: ok
+        ? `KRA Tax Service Office: ${stationName || 'Verified'}${apiKeyMeta ? ` · via ${apiKeyMeta.label}` : ''}`
+        : result.Message,
+      pin: pinOut,
+      taxpayerName: stationName ? `Tax Station: ${stationName}` : undefined,
+      status: result.Status,
+      timestamp: new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Nairobi',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+
+    await flushPersistence();
+
+    const { _diagnostics, ...publicResult } = result;
+    return res.json({
+      ...publicResult,
+      ...(isAdmin ? { _diagnostics } : {}),
+      _credits: updatedCredits,
+      _sessionToken: refreshedToken,
+    });
+  } catch (err: any) {
+    console.error('Tax Station Check Error:', err.message);
+    const isMissingKeys = err?.code === 'KRA_KEYS_REQUIRED';
+    trackCustomerFromRequest(req, {
+      user: authedUser,
+      action: 'tax_station',
+      input: cleanPin,
+      status: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'ERROR',
+      detail: `${err.message || 'Gateway error'} [${resolvedTargetEnv}]`,
+      incrementAttempt: true,
+    });
+    await flushPersistence();
+    return res.status(isMissingKeys ? 503 : 502).json({
+      error: isMissingKeys ? 'KRA_KEYS_REQUIRED' : 'KRA_GATEWAY_ERROR',
+      message: err.message || 'Error communicating with KRA Tax Station server',
     });
   }
 });

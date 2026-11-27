@@ -89,10 +89,26 @@ SITE_LICENSE_PRICE_KES="5000"
 
 # 3. KRA Gateway Keys (Required on cloned installs — supply your own GavaConnect keys)
 REQUIRE_CUSTOM_KRA_KEYS="false"
+KRA_SANDBOX_BASE_URL="https://sbx.kra.go.ke"
 KRA_ID_CONSUMER_KEY=""
 KRA_ID_CONSUMER_SECRET=""
 KRA_PIN_CONSUMER_KEY=""
 KRA_PIN_CONSUMER_SECRET=""
+KRA_VAT_CONSUMER_KEY=""
+KRA_VAT_CONSUMER_SECRET=""
+KRA_SANDBOX_VAT_CONSUMER_KEY=""
+KRA_SANDBOX_VAT_CONSUMER_SECRET=""
+VAT_EXEMPTION_LIVE="false"
+KRA_IMPORT_CONSUMER_KEY=""
+KRA_IMPORT_CONSUMER_SECRET=""
+KRA_SANDBOX_IMPORT_CONSUMER_KEY=""
+KRA_SANDBOX_IMPORT_CONSUMER_SECRET=""
+IMPORT_CERTIFICATE_LIVE="false"
+KRA_STATION_CONSUMER_KEY=""
+KRA_STATION_CONSUMER_SECRET=""
+KRA_SANDBOX_STATION_CONSUMER_KEY=""
+KRA_SANDBOX_STATION_CONSUMER_SECRET=""
+TAX_STATION_LIVE="false"
 
 # 4. External System Developer API Keys (Comma-separated keys for external systems)
 DEVELOPER_API_KEYS=""
@@ -261,6 +277,21 @@ BLOB_READ_WRITE_TOKEN=""
                   <StatusRow label="Paystack Secret Key" envName="PAYSTACK_SECRET_KEY" ok={setup?.paystackSecretKey} />
                   <StatusRow label="Paystack Public Key" envName="PAYSTACK_PUBLIC_KEY" ok={setup?.paystackPublicKey} />
                   <StatusRow label="KRA ID & PIN Keys" envName="KRA_ID / KRA_PIN" ok={setup?.kraKeysSaved} />
+                  <StatusRow
+                    label="KRA VAT Exemption Keys"
+                    envName="KRA_VAT / KRA_SANDBOX_VAT"
+                    ok={setup?.vatKeysSaved}
+                  />
+                  <StatusRow
+                    label="KRA Import Certificate Keys"
+                    envName="KRA_IMPORT / KRA_SANDBOX_IMPORT"
+                    ok={setup?.importCertKeysSaved}
+                  />
+                  <StatusRow
+                    label="KRA Tax Station Keys"
+                    envName="KRA_STATION / KRA_SANDBOX_STATION"
+                    ok={setup?.taxStationKeysSaved}
+                  />
                   <StatusRow
                     label="External API Keys"
                     envName="DEVELOPER_API_KEYS"

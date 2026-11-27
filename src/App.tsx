@@ -11,10 +11,24 @@ import { SeoFooter } from './components/SeoFooter';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { BrandWatermark } from './components/BrandWatermark';
 import { SmartToastItem, SmartToastStack } from './components/SmartToast';
+import type { VerifiedOrderContext } from './data/kraServices';
 
 const PinVerifier = lazy(() => import('./components/PinVerifier').then((m) => ({ default: m.PinVerifier })));
 const ObligationsChecker = lazy(() =>
   import('./components/ObligationsChecker').then((m) => ({ default: m.ObligationsChecker }))
+);
+const VatExemptionChecker = lazy(() =>
+  import('./components/VatExemptionChecker').then((m) => ({ default: m.VatExemptionChecker }))
+);
+const ImportCertificateChecker = lazy(() =>
+  import('./components/ImportCertificateChecker').then((m) => ({
+    default: m.ImportCertificateChecker,
+  }))
+);
+const TaxStationChecker = lazy(() =>
+  import('./components/TaxStationChecker').then((m) => ({
+    default: m.TaxStationChecker,
+  }))
 );
 const BulkProcessor = lazy(() => import('./components/BulkProcessor').then((m) => ({ default: m.BulkProcessor })));
 const PinPocket = lazy(() => import('./components/PinPocket').then((m) => ({ default: m.PinPocket })));
@@ -186,6 +200,9 @@ export default function App() {
   const [adminNotifications, setAdminNotifications] = useState<AdminNotificationRecord[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
   const [adminRefreshCounter, setAdminRefreshCounter] = useState<number>(0);
+  const [vatExemptionLiveOverride, setVatExemptionLiveOverride] = useState<boolean | null>(null);
+  const [importCertificateLiveOverride, setImportCertificateLiveOverride] = useState<boolean | null>(null);
+  const [taxStationLiveOverride, setTaxStationLiveOverride] = useState<boolean | null>(null);
   const [desktopAlertsEnabled, setDesktopAlertsEnabled] = useState<boolean>(() => isDeviceAlertsEnabled());
   const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
     try {
@@ -205,6 +222,7 @@ export default function App() {
   // Cross-tab prefilled values & notification deep-link targets
   const [targetPinForVerify, setTargetPinForVerify] = useState<string>('');
   const [targetPinForObligations, setTargetPinForObligations] = useState<string>('');
+  const [serviceOrderContext, setServiceOrderContext] = useState<VerifiedOrderContext | null>(null);
   const [openNotifPanelSignal, setOpenNotifPanelSignal] = useState<number>(0);
   const [highlightedNotifId, setHighlightedNotifId] = useState<string | null>(null);
   const [highlightedLogId, setHighlightedLogId] = useState<string | null>(null);
@@ -234,13 +252,75 @@ export default function App() {
   }, []);
 
   const isAdmin = Boolean(user?.isAdmin);
+  const vatExemptionLive = Boolean(vatExemptionLiveOverride ?? authConfig?.features?.vatExemptionLive);
+  const showVatExemption = isAdmin || vatExemptionLive;
+  const importCertificateLive = Boolean(
+    importCertificateLiveOverride ?? authConfig?.features?.importCertificateLive
+  );
+  const showImportCertificate = isAdmin || importCertificateLive;
+  const taxStationLive = Boolean(taxStationLiveOverride ?? authConfig?.features?.taxStationLive);
+  const showTaxStation = isAdmin || taxStationLive;
 
-  // Ensure non-admins cannot remain on the admin tab
+  const handleVatExemptionLiveChange = useCallback((live: boolean) => {
+    setVatExemptionLiveOverride(live);
+    setAuthConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            features: {
+              ...prev.features,
+              vatExemptionLive: live,
+            },
+          }
+        : prev
+    );
+    setAdminRefreshCounter((c) => c + 1);
+  }, []);
+
+  const handleImportCertificateLiveChange = useCallback((live: boolean) => {
+    setImportCertificateLiveOverride(live);
+    setAuthConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            features: {
+              ...prev.features,
+              importCertificateLive: live,
+            },
+          }
+        : prev
+    );
+    setAdminRefreshCounter((c) => c + 1);
+  }, []);
+
+  const handleTaxStationLiveChange = useCallback((live: boolean) => {
+    setTaxStationLiveOverride(live);
+    setAuthConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            features: {
+              ...prev.features,
+              taxStationLive: live,
+            },
+          }
+        : prev
+    );
+    setAdminRefreshCounter((c) => c + 1);
+  }, []);
+
+  // Ensure restricted tabs remain inaccessible when unauthorized or pre-live
   useEffect(() => {
     if (!isAdmin && activeTab === 'admin') {
       setActiveTab('id-lookup');
+    } else if (!showVatExemption && activeTab === 'vat-exemption') {
+      setActiveTab('id-lookup');
+    } else if (!showImportCertificate && activeTab === 'import-cert') {
+      setActiveTab('id-lookup');
+    } else if (!showTaxStation && activeTab === 'tax-station') {
+      setActiveTab('id-lookup');
     }
-  }, [isAdmin, activeTab]);
+  }, [isAdmin, showVatExemption, showImportCertificate, showTaxStation, activeTab]);
 
   // Dynamic SEO Title, Meta Description & Canonical URL sync per active section
   useEffect(() => {
@@ -259,6 +339,21 @@ export default function App() {
         title: 'Check KRA Tax Obligations (PAYE, VAT) – KRA PIN Checker',
         description:
           'Check registered iTax tax obligations including PAYE, VAT, Individual Income Tax, and Turnover Tax for any KRA PIN in Kenya.',
+      },
+      'vat-exemption': {
+        title: 'VAT Exemption Certificate Checker – KRA PIN Checker',
+        description:
+          'Verify KRA VAT Exemption Certificate validity, approved certificate numbers, and associated taxpayer KRA PINs in Kenya.',
+      },
+      'import-cert': {
+        title: 'Import Certificate Checker by PIN – KRA PIN Checker',
+        description:
+          'Verify KRA Import Certificate validity, certificate numbers, approval status, and imported product categories by KRA PIN in Kenya.',
+      },
+      'tax-station': {
+        title: 'Know KRA Tax Service Office (Station) – KRA PIN Checker',
+        description:
+          'Check the official KRA Tax Service Office (stationName) assigned to any Kenyan taxpayer KRA PIN instantly.',
       },
       bulk: {
         title: 'Bulk KRA PIN Checker & Excel Export – KRA PIN Checker',
@@ -903,7 +998,7 @@ export default function App() {
   // Account-synced activity logger with rich findings
   const handleLogActivity = useCallback(
     (entry: {
-      mode: 'id' | 'pin' | 'obligations' | 'bulk' | 'pocket';
+      mode: 'id' | 'pin' | 'obligations' | 'vat-exemption' | 'import-certificate' | 'tax-station' | 'bulk' | 'pocket';
       input: string;
       taxpayerType?: TaxpayerType;
       success: boolean;
@@ -942,6 +1037,17 @@ export default function App() {
         return updated;
       });
 
+      if (entry.success && entry.pin) {
+        setServiceOrderContext({
+          pin: entry.pin,
+          taxpayerName: entry.taxpayerName,
+          idNumber: entry.mode === 'id' ? entry.input : undefined,
+          taxpayerType: entry.taxpayerType,
+          status: entry.status,
+          obligations: entry.obligations,
+        });
+      }
+
       if (user?.sub) {
         void syncAccountActivityLogs([newLog]);
       }
@@ -963,6 +1069,15 @@ export default function App() {
           } else if (entry.mode === 'obligations') {
             notifTitle = `Tax Obligations Checked • ${entry.pin || entry.input}`;
             notifBody = `${entry.taxpayerName || entry.resultTitle || 'Obligations retrieved'}`;
+          } else if (entry.mode === 'vat-exemption') {
+            notifTitle = `VAT Exemption Valid • ${entry.input}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || 'Approved'}${entry.pin ? ` (${entry.pin})` : ''}`;
+          } else if (entry.mode === 'import-certificate') {
+            notifTitle = `Import Certificate Valid • ${entry.pin || entry.input}`;
+            notifBody = `${entry.taxpayerName || entry.resultTitle || 'Approved'}${entry.resultDetail ? ` · ${entry.resultDetail}` : ''}`;
+          } else if (entry.mode === 'tax-station') {
+            notifTitle = `KRA Tax Station Found • ${entry.pin || entry.input}`;
+            notifBody = `${entry.resultTitle || entry.resultDetail || 'Station resolved'}`;
           } else if (entry.mode === 'pocket') {
             notifTitle = `PIN Pocket Updated • ${entry.pin || entry.input}`;
             notifBody = `${entry.taxpayerName || entry.resultTitle || 'Saved'}`;
@@ -1079,6 +1194,12 @@ export default function App() {
     setTargetPinForObligations(pin);
     setActiveTab('obligations');
   };
+
+  const handleOpenServicesWithContext = useCallback((context: VerifiedOrderContext) => {
+    setServiceOrderContext(context);
+    setActiveTab('services');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const handleMarkNotificationsRead = useCallback(async () => {
     try {
@@ -1259,6 +1380,12 @@ export default function App() {
           bulkCount={bulkCount}
           pocketCount={pocket.length}
           isAdmin={isAdmin}
+          showVatExemption={showVatExemption}
+          vatExemptionTestMode={isAdmin && !vatExemptionLive}
+          showImportCertificate={showImportCertificate}
+          importCertificateTestMode={isAdmin && !importCertificateLive}
+          showTaxStation={showTaxStation}
+          taxStationTestMode={isAdmin && !taxStationLive}
         />
 
         {/* Persistent Clickable Privacy Notice Bar (Visible on Every Tab) */}
@@ -1299,6 +1426,7 @@ export default function App() {
                 onRequireAuth={handleRequireAuth}
                 onRequirePayment={handleRequirePayment}
                 onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
               />
             )}
 
@@ -1313,6 +1441,7 @@ export default function App() {
                 onRequireAuth={handleRequireAuth}
                 onRequirePayment={handleRequirePayment}
                 onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
               />
             )}
 
@@ -1326,6 +1455,61 @@ export default function App() {
                 onRequireAuth={handleRequireAuth}
                 onRequirePayment={handleRequirePayment}
                 onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
+              />
+            )}
+
+            {activeTab === 'vat-exemption' && showVatExemption && (
+              <VatExemptionChecker
+                apiSettings={apiSettings}
+                isAdmin={isAdmin}
+                vatExemptionLive={vatExemptionLive}
+                onVatExemptionLiveChange={handleVatExemptionLiveChange}
+                onLogActivity={handleLogActivity}
+                onSelectPinForVerify={handleSelectPinForVerify}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
+              />
+            )}
+
+            {activeTab === 'import-cert' && showImportCertificate && (
+              <ImportCertificateChecker
+                apiSettings={apiSettings}
+                isAdmin={isAdmin}
+                importCertificateLive={importCertificateLive}
+                onImportCertificateLiveChange={handleImportCertificateLiveChange}
+                onLogActivity={handleLogActivity}
+                onSelectPinForVerify={handleSelectPinForVerify}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
+              />
+            )}
+
+            {activeTab === 'tax-station' && showTaxStation && (
+              <TaxStationChecker
+                apiSettings={apiSettings}
+                isAdmin={isAdmin}
+                taxStationLive={taxStationLive}
+                onTaxStationLiveChange={handleTaxStationLiveChange}
+                onLogActivity={handleLogActivity}
+                onSelectPinForVerify={handleSelectPinForVerify}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
               />
             )}
 
@@ -1356,10 +1540,16 @@ export default function App() {
                 onRequireAuth={handleRequireAuth}
                 onRequirePayment={handleRequirePayment}
                 onNotify={showToast}
+                onOrderServices={handleOpenServicesWithContext}
               />
             )}
 
-            {activeTab === 'services' && <KraServicesShowcase />}
+            {activeTab === 'services' && (
+              <KraServicesShowcase
+                initialOrderContext={serviceOrderContext}
+                savedPins={pocket}
+              />
+            )}
 
             {activeTab === 'history' && (
               <ActivityHistory
@@ -1411,6 +1601,22 @@ export default function App() {
                 licensePriceKes={licensePrice}
                 refreshTrigger={adminRefreshCounter}
                 onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+                apiSettings={apiSettings}
+                vatExemptionLive={vatExemptionLive}
+                onVatExemptionLiveChange={handleVatExemptionLiveChange}
+                importCertificateLive={importCertificateLive}
+                onImportCertificateLiveChange={handleImportCertificateLiveChange}
+                taxStationLive={taxStationLive}
+                onTaxStationLiveChange={handleTaxStationLiveChange}
+                onLogActivity={handleLogActivity}
+                onSelectPinForVerify={handleSelectPinForVerify}
+                onSelectPinForObligations={handleSelectPinForObligations}
+                onSaveToPocket={handleSaveToPocket}
+                onCreditsUpdated={handleCreditsUpdated}
+                onRequireAuth={handleRequireAuth}
+                onRequirePayment={handleRequirePayment}
+                onNotify={showToast}
+                onOpenServices={handleOpenServicesWithContext}
               />
             )}
 

@@ -251,7 +251,25 @@ curl -X POST ${origin}/api/kra/pin-verify \\
 curl -X POST ${origin}/api/kra/id-lookup \\
   -H "X-API-Key: ${sampleKey}" \\
   -H "Content-Type: application/json" \\
-  -d '{"idNumber": "28941052", "taxpayerType": "KE", "mode": "live"}'`,
+  -d '{"idNumber": "28941052", "taxpayerType": "KE", "mode": "live"}'
+
+# 3. Verify VAT Exemption Certificate
+curl -X POST ${origin}/api/kra/vat-exemption \\
+  -H "X-API-Key: ${sampleKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"VatExemptionCertificateNo": "7434R22801A3K46", "mode": "live"}'
+
+# 4. Check Import Certificates by PIN
+curl -X POST ${origin}/api/kra/import-certificate \\
+  -H "X-API-Key: ${sampleKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"pin_no": "P560500026Y", "mode": "live"}'
+
+# 5. Know KRA Tax Service Office (Station)
+curl -X POST ${origin}/api/kra/tax-station \\
+  -H "X-API-Key: ${sampleKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"kraPin": "A744610021G", "mode": "live"}'`,
     node: `// Node.js / TypeScript (fetch)
 const headers = {
   'Content-Type': 'application/json',
@@ -272,7 +290,31 @@ const idRes = await fetch('${origin}/api/kra/id-lookup', {
   headers,
   body: JSON.stringify({ idNumber: '28941052', taxpayerType: 'KE', mode: 'live' }),
 });
-const idData = await idRes.json();`,
+const idData = await idRes.json();
+
+// Verify VAT Exemption Certificate
+const vatRes = await fetch('${origin}/api/kra/vat-exemption', {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ VatExemptionCertificateNo: '7434R22801A3K46', mode: 'live' }),
+});
+const vatData = await vatRes.json();
+
+// Check Import Certificates by PIN
+const importRes = await fetch('${origin}/api/kra/import-certificate', {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ pin_no: 'P560500026Y', mode: 'live' }),
+});
+const importData = await importRes.json();
+
+// Know KRA Tax Service Office (Station)
+const stationRes = await fetch('${origin}/api/kra/tax-station', {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ kraPin: 'A744610021G', mode: 'live' }),
+});
+const stationData = await stationRes.json();`,
     python: `import requests
 
 BASE_URL = "${origin}"
@@ -288,9 +330,36 @@ res = requests.post(
     json={"pin": "A012345678Z", "mode": "live"},
     timeout=15,
 )
-print(res.json())`,
+print(res.json())
+
+# Verify VAT Exemption Certificate
+vat_res = requests.post(
+    f"{BASE_URL}/api/kra/vat-exemption",
+    headers=HEADERS,
+    json={"VatExemptionCertificateNo": "7434R22801A3K46", "mode": "live"},
+    timeout=15,
+)
+print(vat_res.json())
+
+# Check Import Certificates by PIN
+import_res = requests.post(
+    f"{BASE_URL}/api/kra/import-certificate",
+    headers=HEADERS,
+    json={"pin_no": "P560500026Y", "mode": "live"},
+    timeout=15,
+)
+print(import_res.json())
+
+# Know KRA Tax Service Office (Station)
+station_res = requests.post(
+    f"{BASE_URL}/api/kra/tax-station",
+    headers=HEADERS,
+    json={"kraPin": "A744610021G", "mode": "live"},
+    timeout=15,
+)
+print(station_res.json())`,
     php: `<?php
-$ch = curl_init("${origin}/api/kra/pin-verify");
+$ch = curl_init("${origin}/api/kra/tax-station");
 curl_setopt_array($ch, [
   CURLOPT_RETURNTRANSFER => true,
   CURLOPT_POST => true,
@@ -298,7 +367,7 @@ curl_setopt_array($ch, [
     "Content-Type: application/json",
     "X-API-Key: ${sampleKey}"
   ],
-  CURLOPT_POSTFIELDS => json_encode(["pin" => "A012345678Z", "mode" => "live"])
+  CURLOPT_POSTFIELDS => json_encode(["kraPin" => "A744610021G", "mode" => "live"])
 ]);
 $response = curl_exec($ch);
 curl_close($ch);
@@ -637,7 +706,7 @@ echo $response;`,
         </div>
 
         {/* Endpoints Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
             <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900 dark:text-white">
               <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">POST</span>
@@ -646,7 +715,7 @@ echo $response;`,
             <p className="text-[11px] text-slate-600 dark:text-slate-300">
               Find a taxpayer&apos;s KRA PIN &amp; legal name using National ID, Alien ID, or Company Reg No.
             </p>
-            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px]">
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
               {`{"idNumber":"28941052","taxpayerType":"KE","mode":"live"}`}
             </div>
           </div>
@@ -659,7 +728,7 @@ echo $response;`,
             <p className="text-[11px] text-slate-600 dark:text-slate-300">
               Verify an 11-character KRA PIN status (Active/Invalid), taxpayer type, and obligations.
             </p>
-            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px]">
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
               {`{"pin":"A012345678Z","mode":"live"}`}
             </div>
           </div>
@@ -672,8 +741,68 @@ echo $response;`,
             <p className="text-[11px] text-slate-600 dark:text-slate-300">
               Query registered tax obligations (Income Tax, PAYE, VAT, MRI, TOT) for a KRA PIN.
             </p>
-            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px]">
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
               {`{"pin":"P051234567X","mode":"live"}`}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                <span className="px-1.5 py-0.5 rounded bg-[#F6821F] text-white text-[10px]">POST</span>
+                <span>/api/kra/vat-exemption</span>
+              </div>
+              {!authConfig?.features?.vatExemptionLive && (
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  Admin Pre-Live Test
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Validate a KRA VAT Exemption Certificate number (code 83000/83002), taxpayer PIN, and approved certificates.
+            </p>
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
+              {`{"VatExemptionCertificateNo":"7434R22801A3K46","mode":"live"}`}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">POST</span>
+                <span>/api/kra/import-certificate</span>
+              </div>
+              {!authConfig?.features?.importCertificateLive && (
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  Admin Pre-Live Test
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Retrieve Import Certificate details (certiNo, issueDt, statusFlag, productCode) for a KRA PIN (code 83000/83002).
+            </p>
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
+              {`{"pin_no":"P560500026Y","mode":"live"}`}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono font-bold text-slate-900 dark:text-white">
+                <span className="px-1.5 py-0.5 rounded bg-[#0BA4DB] text-white text-[10px]">POST</span>
+                <span>/api/kra/tax-station</span>
+              </div>
+              {!authConfig?.features?.taxStationLive && (
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  Admin Pre-Live Test
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Fetch a taxpayer&apos;s KRA Tax Service Office (<code className="font-mono">STATIONDATA.stationName</code>) by KRA PIN (code 84000/84002).
+            </p>
+            <div className="p-2 rounded-lg bg-slate-900 text-slate-200 font-mono text-[10px] overflow-x-auto">
+              {`{"kraPin":"A744610021G","mode":"live"}`}
             </div>
           </div>
         </div>

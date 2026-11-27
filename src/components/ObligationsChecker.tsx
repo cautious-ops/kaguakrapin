@@ -14,6 +14,8 @@ import { checkKraObligations, KraAuthRequiredError, KraPaymentRequiredError } fr
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
+import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { VerifiedOrderContext } from '../data/kraServices';
 
 interface ObligationsCheckerProps {
   initialPin?: string;
@@ -34,6 +36,7 @@ interface ObligationsCheckerProps {
   onRequireAuth: () => void;
   onRequirePayment: (credits?: CreditsSummary) => void;
   onNotify: (toast: Omit<SmartToastItem, 'id'>) => void;
+  onOpenServices?: (context: VerifiedOrderContext) => void;
 }
 
 export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
@@ -45,6 +48,7 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
   onRequireAuth,
   onRequirePayment,
   onNotify,
+  onOpenServices,
 }) => {
   const [pin, setPin] = useState<string>(initialPin);
   const [loading, setLoading] = useState<boolean>(false);
@@ -405,6 +409,17 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
                 ))}
               </div>
             </div>
+
+            <PostVerifyKraServices
+              context={{
+                pin: result.KRAPIN,
+                taxpayerName: result.Name,
+                taxpayerType: result.TaxpayerType,
+                status: result.StatusOfPIN || 'Active',
+                obligations: result.Obligations,
+              }}
+              onOpenAllServices={onOpenServices}
+            />
           </div>
         </div>
       )}
