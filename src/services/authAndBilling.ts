@@ -12,6 +12,7 @@ import {
   PublicAuthConfig,
   SavedPinRecord,
   ServiceOrderLineItem,
+  SingleCheckPack,
   SiteLicenseRecord,
   TaxpayerType,
 } from '../types';
@@ -22,11 +23,17 @@ const CACHED_USER_KEY = 'kra_checker_cached_user';
 const CACHED_CREDITS_KEY = 'kra_checker_cached_credits';
 const FORCE_LOGIN_PROMPT_KEY = 'kra_checker_force_login_prompt';
 
+export const DEFAULT_SINGLE_CHECK_PACKS: SingleCheckPack[] = [
+  { id: 'pack_2', checks: 2, amountKes: 20, label: 'Minimum M-Pesa Entry' },
+  { id: 'pack_6', checks: 6, amountKes: 50, label: '5 + 1 Bonus Pack', badge: '+1 Bonus' },
+  { id: 'pack_15', checks: 15, amountKes: 100, label: 'Daily Cyber Cafe Pack', badge: 'Popular' },
+];
+
 export const DEFAULT_BULK_TIERS: BulkPricingTier[] = [
-  { id: 'tier_10_50', label: '10 – 50 IDs', minIds: 10, maxIds: 50, checksGranted: 50, amountKes: 100 },
-  { id: 'tier_51_100', label: '51 – 100 IDs', minIds: 51, maxIds: 100, checksGranted: 100, amountKes: 500 },
-  { id: 'tier_101_500', label: '101 – 500 IDs', minIds: 101, maxIds: 500, checksGranted: 500, amountKes: 1000 },
-  { id: 'tier_501_1000', label: '501 – 1,000 IDs', minIds: 501, maxIds: 1000, checksGranted: 1000, amountKes: 1500 },
+  { id: 'tier_10_50', label: '10 – 50 IDs', minIds: 10, maxIds: 50, checksGranted: 50, amountKes: 250 },
+  { id: 'tier_51_100', label: '51 – 100 IDs', minIds: 51, maxIds: 100, checksGranted: 100, amountKes: 450 },
+  { id: 'tier_101_500', label: '101 – 500 IDs', minIds: 101, maxIds: 500, checksGranted: 500, amountKes: 1500 },
+  { id: 'tier_501_1000', label: '501 – 1,000 IDs', minIds: 501, maxIds: 1000, checksGranted: 1000, amountKes: 2500 },
 ];
 
 export function getStoredSessionToken(): string | null {
@@ -293,7 +300,8 @@ export async function logoutSession(): Promise<void> {
 export async function initializePaystackPayment(
   checksCount = 2,
   guestEmail?: string,
-  bulkTierId?: BulkPricingTier['id']
+  bulkTierId?: BulkPricingTier['id'],
+  packId?: SingleCheckPack['id']
 ): Promise<{
   authorization_url: string;
   access_code: string;
@@ -314,6 +322,7 @@ export async function initializePaystackPayment(
     body: JSON.stringify({
       checksCount,
       bulkTierId,
+      packId,
       email: guestEmail,
       origin: window.location.origin,
     }),

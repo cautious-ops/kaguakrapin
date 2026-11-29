@@ -253,6 +253,7 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [isPaystackModalOpen, setIsPaystackModalOpen] = useState<boolean>(false);
   const [paystackBulkTierId, setPaystackBulkTierId] = useState<BulkPricingTier['id'] | null>(null);
+  const [paystackSingleChecks, setPaystackSingleChecks] = useState<number | null>(null);
   const [isCloneModalOpen, setIsCloneModalOpen] = useState<boolean>(false);
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState<boolean>(false);
   const [returnedLicense, setReturnedLicense] = useState<SiteLicenseRecord | null>(null);
@@ -1119,9 +1120,14 @@ export default function App() {
   }, []);
 
   const handleRequirePayment = useCallback(
-    (latestCredits?: CreditsSummary, bulkTierId?: BulkPricingTier['id']) => {
+    (
+      latestCredits?: CreditsSummary,
+      bulkTierId?: BulkPricingTier['id'],
+      recommendedSingleChecks?: number
+    ) => {
       if (latestCredits) setCredits(latestCredits);
       setPaystackBulkTierId(bulkTierId || null);
+      setPaystackSingleChecks(recommendedSingleChecks || null);
       setIsPaystackModalOpen(true);
     },
     []
@@ -1843,11 +1849,13 @@ export default function App() {
               onClose={() => {
                 setIsPaystackModalOpen(false);
                 setPaystackBulkTierId(null);
+                setPaystackSingleChecks(null);
               }}
               user={user}
               credits={credits}
               config={authConfig}
               initialBulkTierId={paystackBulkTierId}
+              initialSingleChecks={paystackSingleChecks}
               onCreditsUpdated={handleCreditsUpdated}
               onSessionCreated={handleSessionCreated}
             />

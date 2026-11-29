@@ -6,6 +6,14 @@ export interface TaxpayerTypeOption {
   description: string;
 }
 
+export interface SingleCheckPack {
+  id: 'pack_2' | 'pack_6' | 'pack_15';
+  checks: number;
+  amountKes: number;
+  label: string;
+  badge?: string;
+}
+
 export interface BulkPricingTier {
   id: 'tier_10_50' | 'tier_51_100' | 'tier_101_500' | 'tier_501_1000';
   label: string;
@@ -346,6 +354,7 @@ export interface PublicAuthConfig {
     siteLicensePriceKes: number;
     apiKeyAnnualPriceKes?: number;
     currency: string;
+    singlePacks?: SingleCheckPack[];
     bulkTiers?: BulkPricingTier[];
   };
 }
@@ -378,11 +387,13 @@ export interface PinVerifyResult {
 
 export interface BulkItemResult {
   id: string;
+  mode?: 'id' | 'pin';
   taxpayerType: TaxpayerType;
   success: boolean;
   pin: string;
   name: string;
   status?: string;
+  obligations?: string[];
   error?: string;
   timestamp: string;
 }

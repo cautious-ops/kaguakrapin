@@ -153,7 +153,8 @@ async function handleApiResponse<T extends { _sessionToken?: string }>(response:
 export async function lookupIdToPin(
   idNumber: string,
   taxpayerType: TaxpayerType = 'KE',
-  settings?: ApiSettings
+  settings?: ApiSettings,
+  signal?: AbortSignal
 ): Promise<IdLookupResult> {
   const currentSettings = settings || getStoredApiSettings();
 
@@ -164,6 +165,7 @@ export async function lookupIdToPin(
       ...getAuthHeaders(),
     },
     credentials: 'include',
+    signal,
     body: JSON.stringify({
       idNumber: idNumber.trim(),
       taxpayerType,
@@ -176,7 +178,8 @@ export async function lookupIdToPin(
 
 export async function verifyKraPin(
   pin: string,
-  settings?: ApiSettings
+  settings?: ApiSettings,
+  signal?: AbortSignal
 ): Promise<PinVerifyResult> {
   const currentSettings = settings || getStoredApiSettings();
   const cleanPin = pin.trim().toUpperCase();
@@ -188,6 +191,7 @@ export async function verifyKraPin(
       ...getAuthHeaders(),
     },
     credentials: 'include',
+    signal,
     body: JSON.stringify({
       pin: cleanPin,
       mode: currentSettings.mode,

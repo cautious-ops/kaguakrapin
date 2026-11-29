@@ -93,7 +93,7 @@ export const SeoFooter: React.FC<SeoFooterProps> = ({
             <CreditCard className="w-4 h-4 text-[#0BA4DB] mb-1.5" />
             <h3 className="font-bold text-slate-900 dark:text-white text-xs mb-1">Bulk Excel &amp; Paystack Top-Up</h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Login for 10 free KRA checks, verify bulk IDs with Excel export, or top up from KSh 20 (KSh 10/check) via M-Pesa &amp; Cards.
+              Login for 10 free KRA checks, top up from KSh 20 (2 checks), 6 checks at KSh 50, 15 checks at KSh 100, or bulk packs from KSh 250.
             </p>
           </div>
 

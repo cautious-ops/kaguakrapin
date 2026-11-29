@@ -45,6 +45,48 @@ export const API_KEY_ANNUAL_PRICE_KES = Math.max(
   parseInt(process.env.API_KEY_ANNUAL_PRICE_KES || '1000', 10) || 1000
 );
 
+export interface SingleCheckPack {
+  id: 'pack_2' | 'pack_6' | 'pack_15';
+  checks: number;
+  amountKes: number;
+  label: string;
+  badge?: string;
+}
+
+export const SINGLE_CHECK_PACKS: SingleCheckPack[] = [
+  {
+    id: 'pack_2',
+    checks: 2,
+    amountKes: 20,
+    label: 'Minimum M-Pesa Entry',
+  },
+  {
+    id: 'pack_6',
+    checks: 6,
+    amountKes: 50,
+    label: '5 + 1 Bonus Pack',
+    badge: '+1 Bonus',
+  },
+  {
+    id: 'pack_15',
+    checks: 15,
+    amountKes: 100,
+    label: 'Daily Cyber Cafe Pack',
+    badge: 'Popular',
+  },
+];
+
+export function getSingleCheckPackById(packId?: string | null): SingleCheckPack | null {
+  if (!packId) return null;
+  return SINGLE_CHECK_PACKS.find((p) => p.id === packId) || null;
+}
+
+export function resolveSingleCheckPackAmountKes(checksCount: number): number {
+  const exact = SINGLE_CHECK_PACKS.find((p) => p.checks === checksCount);
+  if (exact) return exact.amountKes;
+  return Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES);
+}
+
 export interface BulkPricingTier {
   id: 'tier_10_50' | 'tier_51_100' | 'tier_101_500' | 'tier_501_1000';
   label: string;
@@ -61,7 +103,7 @@ export const BULK_PRICING_TIERS: BulkPricingTier[] = [
     minIds: 10,
     maxIds: 50,
     checksGranted: 50,
-    amountKes: 100,
+    amountKes: 250,
   },
   {
     id: 'tier_51_100',
@@ -69,7 +111,7 @@ export const BULK_PRICING_TIERS: BulkPricingTier[] = [
     minIds: 51,
     maxIds: 100,
     checksGranted: 100,
-    amountKes: 500,
+    amountKes: 450,
   },
   {
     id: 'tier_101_500',
@@ -77,7 +119,7 @@ export const BULK_PRICING_TIERS: BulkPricingTier[] = [
     minIds: 101,
     maxIds: 500,
     checksGranted: 500,
-    amountKes: 1000,
+    amountKes: 1500,
   },
   {
     id: 'tier_501_1000',
@@ -85,7 +127,7 @@ export const BULK_PRICING_TIERS: BulkPricingTier[] = [
     minIds: 501,
     maxIds: 1000,
     checksGranted: 1000,
-    amountKes: 1500,
+    amountKes: 2500,
   },
 ];
 
@@ -2007,7 +2049,7 @@ export function markTransactionVerified(
           ? API_KEY_ANNUAL_PRICE_KES
           : bulkTier
           ? bulkTier.amountKes
-          : Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES)),
+          : resolveSingleCheckPackAmountKes(checksCount)),
       targetDomain: details.targetDomain,
       apiKeyLabel: details.apiKeyLabel,
       status: 'pending',

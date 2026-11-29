@@ -185,6 +185,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [userStatusFilter, setUserStatusFilter] = useState<UserAccountFilter>('all');
   const [awardCustomCounts, setAwardCustomCounts] = useState<Record<string, string>>({});
   const [moderationBusySub, setModerationBusySub] = useState<string | null>(null);
+  const [blockModalUser, setBlockModalUser] = useState<AdminUserSummary | null>(null);
+  const [blockReasonChoice, setBlockReasonChoice] = useState<string>(
+    'Duplicate email / multiple accounts created to abuse free checks'
+  );
+  const [blockCustomReason, setBlockCustomReason] = useState<string>('');
 
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -452,30 +457,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [allUsers, userSearch, userStatusFilter]);
 
+  const BLOCK_REASON_OPTIONS = [
+    'Duplicate email / multiple accounts created to abuse free checks',
+    'Abuse of 10 free checks / automated scraping or bot activity',
+    'Suspicious or fraudulent payment activity',
+    'Terms of service violation / unauthorized commercial resale',
+    'Abusive or spam service requests',
+    'Other (specify custom reason)',
+  ];
+
+  const openBlockModalForUser = (u: AdminUserSummary) => {
+    const looksDuplicate = Boolean(
+      u.duplicateSuspected || (u.sharedIpEmails && u.sharedIpEmails.length > 0)
+    );
+    setBlockReasonChoice(
+      looksDuplicate
+        ? BLOCK_REASON_OPTIONS[0]
+        : BLOCK_REASON_OPTIONS[1]
+    );
+    setBlockCustomReason('');
+    setBlockModalUser(u);
+  };
+
+  const handleConfirmBlockUser = async () => {
+    if (!blockModalUser) return;
+    const isOther = blockReasonChoice === 'Other (specify custom reason)';
+    const finalReason = isOther ? blockCustomReason.trim() : blockReasonChoice;
+    if (!finalReason) {
+      setActionBanner({
+        type: 'error',
+        text: 'Please select or enter a reason before blocking this user.',
+      });
+      return;
+    }
+
+    const target = blockModalUser;
+    setModerationBusySub(target.sub);
+    setActionBanner(null);
+    try {
+      await adminSetUserBlocked(target.sub, true, finalReason);
+      const message = `Blocked ${target.email} (${finalReason}). Access across all checking tools and billing is suspended.`;
+      setActionBanner({ type: 'success', text: message });
+      onNotify?.({
+        type: 'warning',
+        title: 'Account Blocked',
+        message,
+      });
+      setBlockModalUser(null);
+      setBlockCustomReason('');
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: err.message || 'Failed to block user account.',
+      });
+    } finally {
+      setModerationBusySub(null);
+    }
+  };
+
   const handleToggleBlockUser = async (u: AdminUserSummary) => {
-    const nextBlocked = !u.blocked;
+    if (!u.blocked) {
+      openBlockModalForUser(u);
+      return;
+    }
+
     setModerationBusySub(u.sub);
     setActionBanner(null);
     try {
-      await adminSetUserBlocked(
-        u.sub,
-        nextBlocked,
-        nextBlocked ? 'Account blocked by administrator.' : undefined
-      );
-      const message = nextBlocked
-        ? `Blocked ${u.email}. Their access across all checking tools and billing is suspended.`
-        : `Unblocked ${u.email}. Account access restored.`;
+      await adminSetUserBlocked(u.sub, false, undefined);
+      const message = `Unblocked ${u.email}. Account access restored.`;
       setActionBanner({ type: 'success', text: message });
       onNotify?.({
-        type: nextBlocked ? 'warning' : 'success',
-        title: nextBlocked ? 'Account Blocked' : 'Account Unblocked',
+        type: 'success',
+        title: 'Account Unblocked',
         message,
       });
       await loadOverview(true);
     } catch (err: any) {
       setActionBanner({
         type: 'error',
-        text: err.message || 'Failed to update account block status.',
+        text: err.message || 'Failed to unblock user account.',
       });
     } finally {
       setModerationBusySub(null);
@@ -2348,6 +2410,115 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <Settings className="w-3.5 h-3.5" />
                 <span>Open Env Template &amp; External API Docs</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Block User Reason Modal */}
+      {blockModalUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-xs">
+            <div className="px-5 py-4 bg-red-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Ban className="w-4 h-4" />
+                <span>Block User Account</span>
+              </div>
+              <button
+                type="button"
+                disabled={moderationBusySub === blockModalUser.sub}
+                onClick={() => setBlockModalUser(null)}
+                className="px-2 py-0.5 rounded-md bg-black/20 hover:bg-black/30 text-white font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white">
+                  {blockModalUser.name}
+                </div>
+                <div className="text-slate-600 dark:text-slate-300 font-mono">
+                  {blockModalUser.email}
+                </div>
+                {blockModalUser.sharedIpEmails && blockModalUser.sharedIpEmails.length > 0 && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 pt-1">
+                    Shared IP detected with: {blockModalUser.sharedIpEmails.join(', ')}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-block-reason-select"
+                  className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5"
+                >
+                  Select Reason for Blocking
+                </label>
+                <select
+                  id="admin-block-reason-select"
+                  value={blockReasonChoice}
+                  onChange={(e) => setBlockReasonChoice(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
+                >
+                  {BLOCK_REASON_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {blockReasonChoice === 'Other (specify custom reason)' && (
+                <div>
+                  <label
+                    htmlFor="admin-block-custom-reason"
+                    className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5"
+                  >
+                    Custom Block Reason
+                  </label>
+                  <input
+                    id="admin-block-custom-reason"
+                    type="text"
+                    maxLength={240}
+                    value={blockCustomReason}
+                    onChange={(e) => setBlockCustomReason(e.target.value)}
+                    placeholder="Enter specific reason shown to user..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                This reason will be stored on the account and shown to the user if they attempt to sign in or run a KRA check.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={moderationBusySub === blockModalUser.sub}
+                  onClick={() => setBlockModalUser(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    moderationBusySub === blockModalUser.sub ||
+                    (blockReasonChoice === 'Other (specify custom reason)' &&
+                      !blockCustomReason.trim())
+                  }
+                  onClick={() => void handleConfirmBlockUser()}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>
+                    {moderationBusySub === blockModalUser.sub ? 'Blocking...' : 'Confirm Block'}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

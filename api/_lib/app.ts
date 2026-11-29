@@ -17,8 +17,11 @@ import {
   FREE_CHECKS_ALLOWANCE,
   SITE_LICENSE_PRICE_KES,
   API_KEY_ANNUAL_PRICE_KES,
+  SINGLE_CHECK_PACKS,
   BULK_PRICING_TIERS,
   MAX_SAVED_PINS_IN_POCKET,
+  getSingleCheckPackById,
+  resolveSingleCheckPackAmountKes,
   getBulkTierById,
   UserRecord,
   DeveloperApiKeyRecord,
@@ -925,6 +928,7 @@ app.get('/api/auth/config', async (req, res) => {
       siteLicensePriceKes: SITE_LICENSE_PRICE_KES,
       apiKeyAnnualPriceKes: API_KEY_ANNUAL_PRICE_KES,
       currency: 'KES',
+      singlePacks: SINGLE_CHECK_PACKS,
       bulkTiers: BULK_PRICING_TIERS,
     },
   });
@@ -1860,7 +1864,8 @@ app.post('/api/admin/users/:sub/block', async (req, res) => {
 
   const targetSub = decodeURIComponent(req.params.sub || '');
   const blocked = Boolean(req.body?.blocked);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+  const reason =
+    typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 240) : undefined;
   const result = setUserBlockedStatus(targetSub, blocked, reason, admin.email);
   if (result.ok === false) {
     return res.status(result.status).json({ error: 'MODERATION_FAILED', message: result.error });
@@ -2105,22 +2110,24 @@ async function verifyPaystackReference(reference: string, sessionUserSub?: strin
   const checksCount =
     purchaseType === 'site_license' || purchaseType === 'api_key'
       ? 0
+      : typeof existingTx?.checksCount === 'number' && existingTx.checksCount > 0
+      ? existingTx.checksCount
+      : Number(metadata.checksCount) > 0
+      ? Number(metadata.checksCount)
       : bulkTier
       ? bulkTier.checksGranted
-      : Math.max(
-          MIN_PAYSTACK_CHECKS,
-          existingTx?.checksCount || Number(metadata.checksCount || MIN_PAYSTACK_CHECKS)
-        );
+      : MIN_PAYSTACK_CHECKS;
 
   const expectedAmountKes =
-    existingTx?.amountKes ||
-    (purchaseType === 'site_license'
+    typeof existingTx?.amountKes === 'number' && existingTx.amountKes > 0
+      ? existingTx.amountKes
+      : purchaseType === 'site_license'
       ? SITE_LICENSE_PRICE_KES
       : purchaseType === 'api_key'
       ? API_KEY_ANNUAL_PRICE_KES
       : bulkTier
       ? bulkTier.amountKes
-      : Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES));
+      : resolveSingleCheckPackAmountKes(checksCount);
 
   if (txData.currency && txData.currency !== 'KES') {
     throw new Error(`Invalid currency ${txData.currency}. Expected KES.`);
@@ -2209,6 +2216,7 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
   }
 
   const requestedTier = getBulkTierById(req.body?.bulkTierId);
+  const requestedPack = getSingleCheckPackById(req.body?.packId);
   let purchaseType: 'checks' | 'bulk_tier' = 'checks';
   let checksCount = MIN_PAYSTACK_CHECKS;
   let amountKes = MIN_PAYSTACK_AMOUNT_KES;
@@ -2219,6 +2227,11 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
     checksCount = requestedTier.checksGranted;
     amountKes = requestedTier.amountKes;
     productLabel = `KRA PIN Checker Bulk (${requestedTier.label})`;
+  } else if (requestedPack) {
+    purchaseType = 'checks';
+    checksCount = requestedPack.checks;
+    amountKes = requestedPack.amountKes;
+    productLabel = `KRA PIN Checker — ${requestedPack.checks} Checks (${requestedPack.label})`;
   } else {
     const rawRequested = req.body?.checksCount;
     const requestedChecks =
@@ -2234,7 +2247,7 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
     }
 
     checksCount = Math.min(1000, requestedChecks);
-    amountKes = Math.max(MIN_PAYSTACK_AMOUNT_KES, checksCount * PRICE_PER_CHECK_KES);
+    amountKes = resolveSingleCheckPackAmountKes(checksCount);
     productLabel = `KRA PIN Checker — ${checksCount} Check(s)`;
   }
 

@@ -163,7 +163,7 @@
                 "name": "How does pricing work on KRA PIN Checker?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Logging in grants 10 free checks. Additional checks start from KSh 20 for 2 checks (KSh 10 per check) via Paystack M-Pesa and cards, with discounted bulk packs and an annual Developer REST API key option."
+                  "text": "Logging in grants 10 free checks. Paid top-ups start at KSh 20 for 2 checks, 6 checks for KSh 50 (+1 bonus), 15 checks for KSh 100 (cyber cafe pack), and bulk packs from KSh 250 (50 checks) up to KSh 2,500 (1,000 checks) via Paystack M-Pesa and cards."
                 }
               }
             ]
@@ -483,7 +483,8 @@
       })();
     </script>
 
-    <div id="root">
+    <div id="root"></div>
+    <noscript>
       <div style="max-width:72rem;margin:0 auto;padding:24px 16px;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;color:#0f172a;">
         <header style="padding-bottom:16px;border-bottom:1px solid #e2e8f0;margin-bottom:24px;">
           <a href="/" style="font-weight:800;font-size:18px;color:#0f172a;text-decoration:none;">KRA PIN Checker by Mwash Cyber</a>
@@ -501,15 +502,10 @@
             <a href="/kra-services" style="color:#c2410c;">Mwash Cyber KRA Services</a>
             <a href="/sitemap" style="color:#c2410c;">Sitemap</a>
           </nav>
-          <section>
-            <h2 style="font-size:16px;font-weight:700;margin:0 0 8px;">How KRA PIN Verification Works</h2>
-            <p style="font-size:13px;color:#475569;margin:0 0 12px;">
-              Select Kenyan Resident, Non-Resident, or Company, enter your ID or 11-character KRA PIN, and verify directly against the Kenya Revenue Authority iTax gateway. Sign in for 10 free checks or top up from KSh 20 via Paystack M-Pesa.
-            </p>
-          </section>
+          <p style="font-size:13px;color:#475569;">Please enable JavaScript to use the interactive KRA PIN Checker tool.</p>
         </main>
       </div>
-    </div>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
 
     <!-- Load AdSense only after initial page load so it never slows startup -->

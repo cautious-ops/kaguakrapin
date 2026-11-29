@@ -1,31 +1,41 @@
 import { BulkItemResult, ActivityCheckLog } from '../types';
 
+function sanitizeCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function exportBulkToCsv(results: BulkItemResult[], filename?: string): void {
   const headers = [
-    'ID / Number',
+    'ID / Input',
+    'Check Type',
     'Taxpayer Type',
     'Lookup Status',
     'KRA PIN',
     'KRA PIN Status',
     'Taxpayer Name',
+    'Tax Obligations',
     'Error Message',
     'Timestamp',
   ];
 
   const rows = results.map((r) => [
     r.id,
-    r.taxpayerType,
+    r.mode === 'pin' ? 'PIN Verify' : 'ID Lookup',
+    r.mode === 'pin' ? 'PIN' : r.taxpayerType,
     r.success ? 'SUCCESS' : 'FAILED',
     r.pin || '',
     r.status || (r.success ? 'Active' : ''),
     r.name || '',
+    (r.obligations || []).join('; '),
     r.error || '',
     r.timestamp,
   ]);
 
   const csvContent = [
-    headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(','),
-    ...rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')),
+    headers.map((h) => sanitizeCsvCell(h)).join(','),
+    ...rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(',')),
   ].join('\r\n');
 
   const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });

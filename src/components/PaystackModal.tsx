@@ -18,8 +18,10 @@ import {
   CreditsSummary,
   PaymentTransaction,
   PublicAuthConfig,
+  SingleCheckPack,
 } from '../types';
 import {
+  DEFAULT_SINGLE_CHECK_PACKS,
   DEFAULT_BULK_TIERS,
   initializePaystackPayment,
   verifyPaystackPayment,
@@ -34,16 +36,10 @@ interface PaystackModalProps {
   credits: CreditsSummary | null;
   config: PublicAuthConfig | null;
   initialBulkTierId?: BulkPricingTier['id'] | null;
+  initialSingleChecks?: number | null;
   onCreditsUpdated: (credits: CreditsSummary, transactions?: PaymentTransaction[]) => void;
   onSessionCreated: (user: AuthUser, credits: CreditsSummary) => void;
 }
-
-const CHECK_PACKS = [
-  { checks: 2, label: 'Minimum Pack' },
-  { checks: 5, label: 'Starter Pack' },
-  { checks: 10, label: 'Value Pack' },
-  { checks: 20, label: 'Pro Pack' },
-];
 
 const DEFAULT_SKIP_LOGIN_EMAIL = 'mwashcyber@gmail.com';
 
@@ -62,9 +58,13 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
   credits,
   config,
   initialBulkTierId = null,
+  initialSingleChecks = null,
   onCreditsUpdated,
   onSessionCreated,
 }) => {
+  const singlePacks: SingleCheckPack[] = config?.pricing?.singlePacks?.length
+    ? config.pricing.singlePacks
+    : DEFAULT_SINGLE_CHECK_PACKS;
   const bulkTiers = config?.pricing?.bulkTiers?.length ? config.pricing.bulkTiers : DEFAULT_BULK_TIERS;
 
   const minChecks = config?.pricing?.minChecks ?? 2;
@@ -73,7 +73,9 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
   const [packCategory, setPackCategory] = useState<'single' | 'bulk'>(
     initialBulkTierId ? 'bulk' : 'single'
   );
-  const [selectedChecks, setSelectedChecks] = useState<number>(Math.max(2, minChecks));
+  const [selectedPackId, setSelectedPackId] = useState<SingleCheckPack['id']>(
+    (singlePacks.find((p) => p.checks === initialSingleChecks)?.id || singlePacks[0].id)
+  );
   const [selectedBulkTierId, setSelectedBulkTierId] = useState<BulkPricingTier['id']>(
     initialBulkTierId || bulkTiers[0].id
   );
@@ -96,8 +98,15 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
       setPackCategory('bulk');
       setSelectedBulkTierId(initialBulkTierId);
       setActiveTab('buy');
+    } else if (initialSingleChecks) {
+      const matchedPack = singlePacks.find((p) => p.checks === initialSingleChecks);
+      if (matchedPack) {
+        setPackCategory('single');
+        setSelectedPackId(matchedPack.id);
+        setActiveTab('buy');
+      }
     }
-  }, [initialBulkTierId]);
+  }, [initialBulkTierId, initialSingleChecks, singlePacks]);
 
   useEffect(() => {
     if (!isOpen || !user) return;
@@ -111,17 +120,14 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
 
   if (!isOpen) return null;
 
-  const pricePerCheck = config?.pricing?.pricePerCheckKes ?? 10;
+  const activeSinglePack = singlePacks.find((p) => p.id === selectedPackId) || singlePacks[0];
   const activeBulkTier = bulkTiers.find((t) => t.id === selectedBulkTierId) || bulkTiers[0];
-  const effectiveChecks = Math.max(minChecks, selectedChecks);
   const totalKes =
-    packCategory === 'bulk'
-      ? activeBulkTier.amountKes
-      : Math.max(minAmountKes, effectiveChecks * pricePerCheck);
+    packCategory === 'bulk' ? activeBulkTier.amountKes : activeSinglePack.amountKes;
   const totalChecksLabel =
     packCategory === 'bulk'
       ? `${activeBulkTier.label} (${activeBulkTier.checksGranted} Checks)`
-      : `${effectiveChecks} Checks`;
+      : `${activeSinglePack.checks} Checks`;
 
   const handleStartCheckout = async () => {
     setError(null);
@@ -140,9 +146,10 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     setLoading(true);
     try {
       const data = await initializePaystackPayment(
-        packCategory === 'bulk' ? activeBulkTier.checksGranted : effectiveChecks,
+        packCategory === 'bulk' ? activeBulkTier.checksGranted : activeSinglePack.checks,
         effectiveEmail,
-        packCategory === 'bulk' ? activeBulkTier.id : undefined
+        packCategory === 'bulk' ? activeBulkTier.id : undefined,
+        packCategory === 'single' ? activeSinglePack.id : undefined
       );
 
       // Same-page redirect when standalone; inside an iframe use direct new-tab checkout card
@@ -361,39 +368,63 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
               </div>
 
               {packCategory === 'single' ? (
-                <div className="grid grid-cols-2 gap-2.5">
-                  {CHECK_PACKS.map((opt) => {
-                    const isSelected = selectedChecks === opt.checks;
-                    const amountKes = opt.checks * pricePerCheck;
-                    return (
-                      <button
-                        key={opt.checks}
-                        type="button"
-                        disabled={Boolean(pendingTx)}
-                        onClick={() => setSelectedChecks(opt.checks)}
-                        className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'border-[#0BA4DB] bg-sky-50/70 dark:bg-sky-950/30 ring-2 ring-[#0BA4DB]/25'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
-                        }`}
-                      >
-                        <div className="font-bold text-slate-900 dark:text-white text-sm">
-                          {opt.checks} Check{opt.checks === 1 ? '' : 's'}
-                        </div>
-                        <div className="text-base font-black text-[#0BA4DB] tabular-nums">
-                          KSh {amountKes}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {opt.label}
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {singlePacks.map((opt) => {
+                      const isSelected = selectedPackId === opt.id;
+                      const perCheck = (opt.amountKes / opt.checks).toFixed(2).replace(/\.00$/, '');
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={Boolean(pendingTx)}
+                          onClick={() => setSelectedPackId(opt.id)}
+                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
+                            isSelected
+                              ? 'border-[#0BA4DB] bg-sky-50/70 dark:bg-sky-950/30 ring-2 ring-[#0BA4DB]/25'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-bold text-slate-900 dark:text-white text-sm">
+                              {opt.checks} Check{opt.checks === 1 ? '' : 's'}
+                            </span>
+                            {opt.badge && (
+                              <span className="text-[10px] font-extrabold text-[#0BA4DB] uppercase tracking-wide">
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-base font-black text-[#0BA4DB] tabular-nums mt-0.5">
+                            KSh {opt.amountKes.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {opt.label} &middot; ~KSh {perCheck}/check
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(pendingTx)}
+                    onClick={() => {
+                      setPackCategory('bulk');
+                      setSelectedBulkTierId(bulkTiers[0].id);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#F6821F] flex items-center justify-between cursor-pointer transition-colors"
+                  >
+                    <span>Need 50–1,000 checks? Save up to 75% with Bulk Pricing</span>
+                    <span className="font-bold text-[#F6821F]">From KSh 250 &rarr;</span>
+                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5">
                   {bulkTiers.map((tier) => {
                     const isSelected = selectedBulkTierId === tier.id;
+                    const perCheck = (tier.amountKes / tier.checksGranted)
+                      .toFixed(2)
+                      .replace(/\.00$/, '');
                     return (
                       <button
                         key={tier.id}
@@ -407,13 +438,13 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                         }`}
                       >
                         <div className="font-bold text-slate-900 dark:text-white text-sm">
-                          {tier.label}
+                          {tier.checksGranted.toLocaleString()} Checks
                         </div>
                         <div className="text-base font-black text-[#F6821F] tabular-nums">
                           KSh {tier.amountKes.toLocaleString()}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Up to {tier.checksGranted} checks
+                          {tier.label} &middot; KSh {perCheck}/check
                         </div>
                       </button>
                     );

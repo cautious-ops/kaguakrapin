@@ -203,6 +203,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
           </div>
 
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200 text-[11px] flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <p className="leading-relaxed">
+              <strong>One Account Policy:</strong> Do not create duplicate email addresses or multiple accounts to claim extra free checks. Accounts suspected of duplicates risk losing all 10 free checks or getting permanently blocked.
+            </p>
+          </div>
+
           {displayError && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />

@@ -35,6 +35,9 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
             <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
               Logged-in users get 10 free checks; top-ups start at KSh {minAmountKes} for {minChecks} checks (KSh {pricePerCheckKes}/check) via Paystack.
             </p>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">
+              Warning: One account per user — creating duplicate email addresses risks losing the 10 free checks or getting blocked.
+            </p>
           </div>
         </div>
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
