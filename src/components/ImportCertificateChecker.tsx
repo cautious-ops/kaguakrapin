@@ -17,6 +17,7 @@ import {
   KeyRound,
   FlaskConical,
   Search,
+  Briefcase,
 } from 'lucide-react';
 import {
   ApiSettings,
@@ -36,6 +37,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import type { VerifiedOrderContext } from '../data/kraServices';
 import { SharePinButton } from './SharePinButton';
@@ -254,9 +256,22 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
   };
 
   const handleCopy = (value: string, key: string) => {
-    navigator.clipboard.writeText(value);
+    const cleanVal = value.trim();
+    navigator.clipboard.writeText(cleanVal);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
+    if (key === 'pin' && /^[AP]\d{9}[A-Z]$/i.test(cleanVal)) {
+      const cleanPin = cleanVal.toUpperCase();
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: details?.taxPayerName,
+        idNumber: rows[0]?.certiNo,
+        taxpayerType: cleanPin.startsWith('P') ? 'COMP' : 'KE',
+        status: isResultValid
+          ? `${rows.length} Import Cert(s) Approved`
+          : result?.response_status,
+      });
+    }
   };
 
   const handleToggleLiveStatus = async () => {
@@ -697,6 +712,25 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
                     >
                       <BookmarkPlus className="w-3.5 h-3.5 text-[#F6821F]" />
                       <span>Save PIN to Pocket</span>
+                    </button>
+                  )}
+
+                  {onOpenServices && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenServices({
+                          pin: activePin,
+                          taxpayerName: details.taxPayerName,
+                          idNumber: rows[0]?.certiNo,
+                          taxpayerType: activePin.startsWith('P') ? 'COMP' : 'KE',
+                          status: `${rows.length} Import Cert(s) Approved`,
+                        })
+                      }
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Briefcase className="w-3.5 h-3.5" />
+                      <span>Order Services</span>
                     </button>
                   )}
                 </div>

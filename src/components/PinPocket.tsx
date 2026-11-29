@@ -20,6 +20,7 @@ import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { VerifiedOrderContext } from '../data/kraServices';
 import { SharePinButton } from './SharePinButton';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 
 interface PinPocketProps {
   pocket: SavedPinRecord[];
@@ -125,15 +126,28 @@ export const PinPocket: React.FC<PinPocketProps> = ({
   };
 
   const handleCopy = (pin: string) => {
-    navigator.clipboard.writeText(pin);
-    setCopiedPin(pin);
+    const cleanPin = pin.trim().toUpperCase();
+    navigator.clipboard.writeText(cleanPin);
+    setCopiedPin(cleanPin);
     setTimeout(() => setCopiedPin(null), 1800);
-    onNotify({
-      type: 'info',
-      title: 'KRA PIN Copied',
-      badge: pin,
-      message: 'Copied from your KRA PIN Pocket.',
-    });
+    const savedItem = pocket.find((item) => item.pin.trim().toUpperCase() === cleanPin);
+    if (/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: savedItem?.name,
+        idNumber: savedItem?.idNumber,
+        taxpayerType: savedItem?.taxpayerType,
+        status: savedItem?.status || 'Active',
+        obligations: savedItem?.obligations,
+      });
+    } else {
+      onNotify({
+        type: 'info',
+        title: 'KRA PIN Copied',
+        badge: cleanPin,
+        message: 'Copied from your KRA PIN Pocket.',
+      });
+    }
   };
 
   const handleRemove = async (pin: string) => {

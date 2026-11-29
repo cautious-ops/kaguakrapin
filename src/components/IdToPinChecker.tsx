@@ -12,6 +12,7 @@ import {
   ArrowRight,
   BookmarkPlus,
   FileCheck2,
+  Briefcase,
 } from 'lucide-react';
 import { TaxpayerType, IdLookupResult, ApiSettings, CreditsSummary, SavedPinRecord } from '../types';
 import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
@@ -19,6 +20,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
 import { SharePinButton } from './SharePinButton';
@@ -84,15 +86,26 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
   ];
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
+    const cleanPin = text.trim().toUpperCase();
+    navigator.clipboard.writeText(cleanPin);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-    onNotify({
-      type: 'info',
-      title: 'KRA PIN Copied',
-      badge: text,
-      message: 'Copied to clipboard.',
-    });
+    if (/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: result?.TaxpayerName,
+        idNumber: result?.TaxpayerID || idNumber.trim(),
+        taxpayerType: result?.TaxpayerType || taxpayerType,
+        status: result?.Status || 'Active',
+      });
+    } else {
+      onNotify({
+        type: 'info',
+        title: 'KRA PIN Copied',
+        badge: cleanPin,
+        message: 'Copied to clipboard.',
+      });
+    }
   };
 
   const handleLookup = async (e?: React.FormEvent) => {
@@ -435,7 +448,7 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
                   type="button"
                   onClick={() => handleCopy(result.TaxpayerPIN)}
                   id="copy-retrieved-pin-btn"
-                  className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                 >
                   {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                   <span>{copied ? 'Copied!' : 'Copy PIN'}</span>
@@ -445,11 +458,30 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
                   type="button"
                   onClick={handleSaveResultToPocket}
                   disabled={savingPocket}
-                  className="flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="flex-1 sm:flex-initial min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <BookmarkPlus className="w-4 h-4 text-[#F6821F]" />
                   <span>{savingPocket ? 'Saving...' : 'Save to Pocket'}</span>
                 </button>
+
+                {onOpenServices && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenServices({
+                        pin: result.TaxpayerPIN,
+                        taxpayerName: result.TaxpayerName,
+                        idNumber: result.TaxpayerID || idNumber.trim(),
+                        taxpayerType: result.TaxpayerType || taxpayerType,
+                        status: result.Status || 'Active',
+                      })
+                    }
+                    className="w-full sm:w-auto min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Briefcase className="w-4 h-4" />
+                    <span>Order Services</span>
+                  </button>
+                )}
               </div>
             </div>
 

@@ -15,6 +15,7 @@ import {
   generateKraPinCardJpg,
 } from '../utils/pinCardGenerator';
 import type { SmartToastItem } from './SmartToast';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 
 interface SharePinCardModalProps {
   data: KraPinCardData | null;
@@ -188,12 +189,23 @@ export const SharePinCardModal: React.FC<SharePinCardModalProps> = ({
     navigator.clipboard.writeText(cleanPin);
     setCopiedPin(true);
     setTimeout(() => setCopiedPin(false), 1800);
-    onNotify?.({
-      type: 'info',
-      title: 'KRA PIN Copied',
-      badge: cleanPin,
-      message: 'Copied to clipboard.',
-    });
+    if (/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: data.taxpayerName,
+        idNumber: data.idNumber,
+        taxpayerType: data.taxpayerType,
+        status: data.status,
+        obligations: data.obligations,
+      });
+    } else {
+      onNotify?.({
+        type: 'info',
+        title: 'KRA PIN Copied',
+        badge: cleanPin,
+        message: 'Copied to clipboard.',
+      });
+    }
   };
 
   const whatsappTextUrl = `https://wa.me/?text=${encodeURIComponent(shareSummary)}`;

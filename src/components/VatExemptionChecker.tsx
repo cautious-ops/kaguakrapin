@@ -16,6 +16,7 @@ import {
   Radio,
   KeyRound,
   FlaskConical,
+  Briefcase,
 } from 'lucide-react';
 import {
   ApiSettings,
@@ -35,6 +36,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 import type { VerifiedOrderContext } from '../data/kraServices';
 import { SharePinButton } from './SharePinButton';
 
@@ -223,9 +225,20 @@ export const VatExemptionChecker: React.FC<VatExemptionCheckerProps> = ({
   };
 
   const handleCopy = (value: string, key: string) => {
-    navigator.clipboard.writeText(value);
+    const cleanVal = value.trim();
+    navigator.clipboard.writeText(cleanVal);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
+    if (key === 'pin' && /^[AP]\d{9}[A-Z]$/i.test(cleanVal)) {
+      const cleanPin = cleanVal.toUpperCase();
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: details?.taxPayerName,
+        idNumber: result?.VatExemptionCertificateNo || certNo,
+        taxpayerType: cleanPin.startsWith('P') ? 'COMP' : 'KE',
+        status: isResultValid ? 'VAT Exempt Approved' : result?.response_status,
+      });
+    }
   };
 
   const handleToggleLiveStatus = async () => {
@@ -648,6 +661,25 @@ export const VatExemptionChecker: React.FC<VatExemptionCheckerProps> = ({
                     >
                       <BookmarkPlus className="w-3.5 h-3.5 text-[#F6821F]" />
                       <span>Save PIN to Pocket</span>
+                    </button>
+                  )}
+
+                  {onOpenServices && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenServices({
+                          pin: details.pinNo.toUpperCase(),
+                          taxpayerName: details.taxPayerName,
+                          idNumber: result.VatExemptionCertificateNo || certNo,
+                          taxpayerType: details.pinNo.toUpperCase().startsWith('P') ? 'COMP' : 'KE',
+                          status: 'VAT Exempt Approved',
+                        })
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Briefcase className="w-3.5 h-3.5" />
+                      <span>Order Services</span>
                     </button>
                   )}
                 </div>

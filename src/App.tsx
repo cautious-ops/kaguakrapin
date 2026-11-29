@@ -11,6 +11,7 @@ import { SeoFooter } from './components/SeoFooter';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { BrandWatermark } from './components/BrandWatermark';
 import { SmartToastItem, SmartToastStack } from './components/SmartToast';
+import { PostCopyServicesPopup } from './components/PostCopyServicesPopup';
 import type { VerifiedOrderContext } from './data/kraServices';
 
 const PinVerifier = lazy(() => import('./components/PinVerifier').then((m) => ({ default: m.PinVerifier })));
@@ -1902,6 +1903,7 @@ export default function App() {
 
         <OfflineIndicator />
         <SmartToastStack toasts={toasts} onDismiss={dismissToast} />
+        <PostCopyServicesPopup onOpenAllServices={handleOpenServicesWithContext} />
       </div>
     </div>
   );

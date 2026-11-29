@@ -8,6 +8,7 @@ import {
   BookmarkPlus,
   CheckCircle2,
   Building2,
+  Briefcase,
 } from 'lucide-react';
 import { PinVerifyResult, ApiSettings, CreditsSummary, SavedPinRecord } from '../types';
 import { checkKraObligations, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
@@ -15,6 +16,7 @@ import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
+import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
 import { SharePinButton } from './SharePinButton';
@@ -77,15 +79,26 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
   }, [result]);
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
+    const cleanPin = text.trim().toUpperCase();
+    navigator.clipboard.writeText(cleanPin);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-    onNotify({
-      type: 'info',
-      title: 'KRA PIN Copied',
-      badge: text,
-      message: 'Copied to clipboard.',
-    });
+    if (/^[AP]\d{9}[A-Z]$/.test(cleanPin)) {
+      triggerPinCopiedOrderPopup({
+        pin: cleanPin,
+        taxpayerName: result?.Name,
+        taxpayerType: result?.TaxpayerType,
+        status: result?.StatusOfPIN || 'Active',
+        obligations: result?.Obligations,
+      });
+    } else {
+      onNotify({
+        type: 'info',
+        title: 'KRA PIN Copied',
+        badge: cleanPin,
+        message: 'Copied to clipboard.',
+      });
+    }
   };
 
   const handleCheckObligations = async (pinToCheck?: string) => {
@@ -384,7 +397,7 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
                 <button
                   type="button"
                   onClick={() => handleCopy(result.KRAPIN)}
-                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                   <span className="font-mono">{result.KRAPIN}</span>
@@ -394,11 +407,30 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
                   type="button"
                   onClick={handleSaveResultToPocket}
                   disabled={savingPocket}
-                  className="px-3 py-2 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   <span>{savingPocket ? 'Saving...' : 'Save PIN'}</span>
                 </button>
+
+                {onOpenServices && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenServices({
+                        pin: result.KRAPIN,
+                        taxpayerName: result.Name,
+                        taxpayerType: result.TaxpayerType,
+                        status: result.StatusOfPIN || 'Active',
+                        obligations: result.Obligations,
+                      })
+                    }
+                    className="min-h-[44px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Briefcase className="w-3.5 h-3.5" />
+                    <span>Order Services</span>
+                  </button>
+                )}
               </div>
             </div>
 

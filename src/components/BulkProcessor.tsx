@@ -5,6 +5,8 @@ import {
   Square,
   Trash2,
   FileSpreadsheet,
+  FileText,
+  Download,
   Copy,
   Check,
   Upload,
@@ -30,7 +32,7 @@ import {
   KraBlockedError,
 } from '../services/kraApi';
 import { DEFAULT_BULK_TIERS } from '../services/authAndBilling';
-import { exportBulkToCsv } from '../utils/exportUtils';
+import { exportBulkToCsv, exportBulkToExcel, exportBulkToPdf } from '../utils/exportUtils';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 
@@ -556,7 +558,17 @@ export const BulkProcessor: React.FC<BulkProcessorProps> = ({
 
   const handleExportExcel = () => {
     if (results.length === 0) return;
+    exportBulkToExcel(results);
+  };
+
+  const handleExportCsv = () => {
+    if (results.length === 0) return;
     exportBulkToCsv(results);
+  };
+
+  const handleExportPdf = () => {
+    if (results.length === 0) return;
+    exportBulkToPdf(results);
   };
 
   const handleCopyAllPins = () => {
@@ -962,6 +974,26 @@ export const BulkProcessor: React.FC<BulkProcessorProps> = ({
                 className="py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <FileSpreadsheet className="w-4 h-4" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                id="export-bulk-pdf-btn"
+                className="py-2 px-3.5 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                id="export-bulk-csv-btn"
+                className="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
               </button>
             </div>

@@ -23,6 +23,8 @@ import {
   Gift,
   AlertTriangle,
   Plus,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import {
   AdminOverviewResponse,
@@ -46,9 +48,33 @@ import {
 } from '../services/authAndBilling';
 import {
   exportAdminVisitorsToCsv,
+  exportAdminVisitorsToExcel,
+  exportAdminVisitorsToPdf,
   exportAdminUserLogsToCsv,
+  exportAdminUserLogsToExcel,
+  exportAdminUserLogsToPdf,
   exportAdminServiceOrdersToCsv,
+  exportAdminServiceOrdersToExcel,
+  exportAdminServiceOrdersToPdf,
+  exportAdminSystemEventsToCsv,
+  exportAdminSystemEventsToExcel,
+  exportAdminSystemEventsToPdf,
+  exportAdminOrdersToCsv,
+  exportAdminOrdersToExcel,
+  exportAdminOrdersToPdf,
+  exportAdminUsersToCsv,
+  exportAdminUsersToExcel,
+  exportAdminUsersToPdf,
 } from '../utils/exportUtils';
+import {
+  AuditFilterBar,
+  AuditPaginationBar,
+  SortableHeaderButton,
+  SortDirection,
+  matchesAuditDateRange,
+  paginateSlice,
+  parseAuditTimestamp,
+} from './AuditControls';
 import { VatExemptionChecker } from './VatExemptionChecker';
 import { ImportCertificateChecker } from './ImportCertificateChecker';
 import { TaxStationChecker } from './TaxStationChecker';
@@ -169,13 +195,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [subTab, setSubTab] = useState<AdminSubTab>('activity');
   const [eventFilter, setEventFilter] = useState<EventCategoryFilter>('all');
   const [eventSearch, setEventSearch] = useState<string>('');
+  const [eventFromDate, setEventFromDate] = useState<string>('');
+  const [eventToDate, setEventToDate] = useState<string>('');
+  const [eventSortField, setEventSortField] = useState<'date' | 'action' | 'status'>('date');
+  const [eventSortDir, setEventSortDir] = useState<SortDirection>('desc');
+  const [eventPage, setEventPage] = useState<number>(1);
+  const [eventPageSize, setEventPageSize] = useState<number>(25);
+
   const [customerFilter, setCustomerFilter] = useState<CustomerFilter>('all');
   const [customerSearch, setCustomerSearch] = useState<string>('');
+  const [customerFromDate, setCustomerFromDate] = useState<string>('');
+  const [customerToDate, setCustomerToDate] = useState<string>('');
+  const [customerSortField, setCustomerSortField] = useState<'lastSeen' | 'visits' | 'checks'>('lastSeen');
+  const [customerSortDir, setCustomerSortDir] = useState<SortDirection>('desc');
+  const [customerPage, setCustomerPage] = useState<number>(1);
+  const [customerPageSize, setCustomerPageSize] = useState<number>(25);
+
   const [selectedUserSubForLogs, setSelectedUserSubForLogs] = useState<string>('all');
+  const [userLogStatusFilter, setUserLogStatusFilter] = useState<'all' | 'success' | 'failed'>('all');
   const [userLogSearch, setUserLogSearch] = useState<string>('');
+  const [userLogFromDate, setUserLogFromDate] = useState<string>('');
+  const [userLogToDate, setUserLogToDate] = useState<string>('');
+  const [userLogSortField, setUserLogSortField] = useState<'date' | 'mode' | 'status'>('date');
+  const [userLogSortDir, setUserLogSortDir] = useState<SortDirection>('desc');
+  const [userLogPage, setUserLogPage] = useState<number>(1);
+  const [userLogPageSize, setUserLogPageSize] = useState<number>(25);
+
   const [serviceOrderSearch, setServiceOrderSearch] = useState<string>('');
   const [serviceOrderSourceFilter, setServiceOrderSourceFilter] =
     useState<ServiceOrderSourceFilter>('all');
+  const [serviceOrderFromDate, setServiceOrderFromDate] = useState<string>('');
+  const [serviceOrderToDate, setServiceOrderToDate] = useState<string>('');
+  const [serviceOrderSortField, setServiceOrderSortField] = useState<'date' | 'total'>('date');
+  const [serviceOrderSortDir, setServiceOrderSortDir] = useState<SortDirection>('desc');
+  const [serviceOrderPage, setServiceOrderPage] = useState<number>(1);
+  const [serviceOrderPageSize, setServiceOrderPageSize] = useState<number>(25);
+
+  const [orderSearch, setOrderSearch] = useState<string>('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'success' | 'pending' | 'failed'>('all');
+  const [orderFromDate, setOrderFromDate] = useState<string>('');
+  const [orderToDate, setOrderToDate] = useState<string>('');
+  const [orderSortField, setOrderSortField] = useState<'date' | 'amount' | 'status'>('date');
+  const [orderSortDir, setOrderSortDir] = useState<SortDirection>('desc');
+  const [orderPage, setOrderPage] = useState<number>(1);
+  const [orderPageSize, setOrderPageSize] = useState<number>(25);
+
   const [confirmTarget, setConfirmTarget] = useState<ConfirmDeleteTarget>(null);
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [testingDb, setTestingDb] = useState<boolean>(false);
@@ -183,6 +247,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [userSearch, setUserSearch] = useState<string>('');
   const [userStatusFilter, setUserStatusFilter] = useState<UserAccountFilter>('all');
+  const [userFromDate, setUserFromDate] = useState<string>('');
+  const [userToDate, setUserToDate] = useState<string>('');
+  const [userSortField, setUserSortField] = useState<'updatedAt' | 'createdAt' | 'used' | 'balance'>('updatedAt');
+  const [userSortDir, setUserSortDir] = useState<SortDirection>('desc');
+  const [userPage, setUserPage] = useState<number>(1);
+  const [userPageSize, setUserPageSize] = useState<number>(25);
   const [awardCustomCounts, setAwardCustomCounts] = useState<Record<string, string>>({});
   const [moderationBusySub, setModerationBusySub] = useState<string | null>(null);
   const [blockModalUser, setBlockModalUser] = useState<AdminUserSummary | null>(null);
@@ -287,9 +357,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const filteredVisitors = useMemo(() => {
     const list = data?.overview.visitors ?? [];
     const query = customerSearch.trim().toLowerCase();
-    return list.filter((v) => {
+    const filtered = list.filter((v) => {
       if (customerFilter !== 'all' && v.accountType !== customerFilter) {
         return false;
+      }
+      if (customerFromDate || customerToDate) {
+        const tsMs = parseAuditTimestamp(v.lastSeenAt, v.firstSeenAt);
+        if (!matchesAuditDateRange(tsMs, customerFromDate, customerToDate)) return false;
       }
       if (!query) return true;
       return (
@@ -301,7 +375,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (v.userAgent || '').toLowerCase().includes(query)
       );
     });
-  }, [data?.overview.visitors, customerFilter, customerSearch]);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (customerSortField === 'lastSeen') {
+        cmp =
+          parseAuditTimestamp(a.lastSeenAt, a.firstSeenAt) -
+          parseAuditTimestamp(b.lastSeenAt, b.firstSeenAt);
+      } else if (customerSortField === 'visits') {
+        cmp = (a.visitCount || 0) - (b.visitCount || 0);
+      } else if (customerSortField === 'checks') {
+        cmp = (a.checksCompleted || 0) - (b.checksCompleted || 0);
+      }
+      return customerSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [
+    data?.overview.visitors,
+    customerFilter,
+    customerSearch,
+    customerFromDate,
+    customerToDate,
+    customerSortField,
+    customerSortDir,
+  ]);
+
+  const paginatedVisitors = useMemo(
+    () => paginateSlice(filteredVisitors, customerPage, customerPageSize),
+    [filteredVisitors, customerPage, customerPageSize]
+  );
+
+  useEffect(() => {
+    setCustomerPage(1);
+  }, [customerFilter, customerSearch, customerFromDate, customerToDate, customerSortField, customerSortDir]);
 
   const allUserLogs = useMemo(() => data?.overview.userActivityLogs ?? [], [data?.overview.userActivityLogs]);
 
@@ -315,9 +420,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const filteredUserLogs = useMemo(() => {
     const query = userLogSearch.trim().toLowerCase();
-    return allUserLogs.filter((l) => {
+    const filtered = allUserLogs.filter((l) => {
       if (selectedUserSubForLogs !== 'all' && l.userSub !== selectedUserSubForLogs) {
         return false;
+      }
+      if (userLogStatusFilter === 'success' && !l.success) return false;
+      if (userLogStatusFilter === 'failed' && l.success) return false;
+      if (userLogFromDate || userLogToDate) {
+        const tsMs = parseAuditTimestamp(l.createdAt, l.timestamp);
+        if (!matchesAuditDateRange(tsMs, userLogFromDate, userLogToDate)) return false;
       }
       if (!query) return true;
       return (
@@ -329,7 +440,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (l.resultDetail || '').toLowerCase().includes(query)
       );
     });
-  }, [allUserLogs, selectedUserSubForLogs, userLogSearch]);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (userLogSortField === 'date') {
+        cmp =
+          parseAuditTimestamp(a.createdAt, a.timestamp) -
+          parseAuditTimestamp(b.createdAt, b.timestamp);
+      } else if (userLogSortField === 'mode') {
+        cmp = (a.mode || '').localeCompare(b.mode || '');
+      } else if (userLogSortField === 'status') {
+        cmp = Number(a.success) - Number(b.success);
+      }
+      return userLogSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [
+    allUserLogs,
+    selectedUserSubForLogs,
+    userLogStatusFilter,
+    userLogSearch,
+    userLogFromDate,
+    userLogToDate,
+    userLogSortField,
+    userLogSortDir,
+  ]);
+
+  const paginatedUserLogs = useMemo(
+    () => paginateSlice(filteredUserLogs, userLogPage, userLogPageSize),
+    [filteredUserLogs, userLogPage, userLogPageSize]
+  );
+
+  useEffect(() => {
+    setUserLogPage(1);
+  }, [
+    selectedUserSubForLogs,
+    userLogStatusFilter,
+    userLogSearch,
+    userLogFromDate,
+    userLogToDate,
+    userLogSortField,
+    userLogSortDir,
+  ]);
 
   const allServiceOrders = useMemo(
     () => data?.overview.serviceOrders ?? [],
@@ -338,9 +489,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const filteredServiceOrders = useMemo(() => {
     const query = serviceOrderSearch.trim().toLowerCase();
-    return allServiceOrders.filter((o) => {
+    const filtered = allServiceOrders.filter((o) => {
       if (serviceOrderSourceFilter !== 'all' && o.source !== serviceOrderSourceFilter) {
         return false;
+      }
+      if (serviceOrderFromDate || serviceOrderToDate) {
+        const tsMs = parseAuditTimestamp(o.createdAt);
+        if (!matchesAuditDateRange(tsMs, serviceOrderFromDate, serviceOrderToDate)) return false;
       }
       if (!query) return true;
       const serviceNames = (o.services || [])
@@ -357,12 +512,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         serviceNames.includes(query)
       );
     });
-  }, [allServiceOrders, serviceOrderSourceFilter, serviceOrderSearch]);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (serviceOrderSortField === 'date') {
+        cmp = parseAuditTimestamp(a.createdAt) - parseAuditTimestamp(b.createdAt);
+      } else if (serviceOrderSortField === 'total') {
+        cmp = (a.totalKes || 0) - (b.totalKes || 0);
+      }
+      return serviceOrderSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [
+    allServiceOrders,
+    serviceOrderSourceFilter,
+    serviceOrderSearch,
+    serviceOrderFromDate,
+    serviceOrderToDate,
+    serviceOrderSortField,
+    serviceOrderSortDir,
+  ]);
+
+  const paginatedServiceOrders = useMemo(
+    () => paginateSlice(filteredServiceOrders, serviceOrderPage, serviceOrderPageSize),
+    [filteredServiceOrders, serviceOrderPage, serviceOrderPageSize]
+  );
+
+  useEffect(() => {
+    setServiceOrderPage(1);
+  }, [
+    serviceOrderSourceFilter,
+    serviceOrderSearch,
+    serviceOrderFromDate,
+    serviceOrderToDate,
+    serviceOrderSortField,
+    serviceOrderSortDir,
+  ]);
 
   const filteredSystemEvents = useMemo(() => {
     const events = data?.overview.systemEvents ?? [];
     const query = eventSearch.trim().toLowerCase();
-    return events.filter((ev) => {
+    const filtered = events.filter((ev) => {
       if (eventFilter === 'checks') {
         if (
           ![
@@ -397,6 +586,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
       }
 
+      if (eventFromDate || eventToDate) {
+        const tsMs = parseAuditTimestamp(ev.createdAt, ev.timestamp);
+        if (!matchesAuditDateRange(tsMs, eventFromDate, eventToDate)) return false;
+      }
+
       if (!query) return true;
       return (
         (ev.email || '').toLowerCase().includes(query) ||
@@ -409,7 +603,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (ev.visitorId || '').toLowerCase().includes(query)
       );
     });
-  }, [data?.overview.systemEvents, eventFilter, eventSearch]);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (eventSortField === 'date') {
+        cmp =
+          parseAuditTimestamp(a.createdAt, a.timestamp) -
+          parseAuditTimestamp(b.createdAt, b.timestamp);
+      } else if (eventSortField === 'action') {
+        cmp = (a.action || '').localeCompare(b.action || '');
+      } else if (eventSortField === 'status') {
+        cmp = (a.status || '').localeCompare(b.status || '');
+      }
+      return eventSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [
+    data?.overview.systemEvents,
+    eventFilter,
+    eventSearch,
+    eventFromDate,
+    eventToDate,
+    eventSortField,
+    eventSortDir,
+  ]);
+
+  const paginatedSystemEvents = useMemo(
+    () => paginateSlice(filteredSystemEvents, eventPage, eventPageSize),
+    [filteredSystemEvents, eventPage, eventPageSize]
+  );
+
+  useEffect(() => {
+    setEventPage(1);
+  }, [eventFilter, eventSearch, eventFromDate, eventToDate, eventSortField, eventSortDir]);
+
+  const filteredOrders = useMemo(() => {
+    const orders = data?.overview.orders ?? [];
+    const query = orderSearch.trim().toLowerCase();
+    const filtered = orders.filter((o) => {
+      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) {
+        return false;
+      }
+      if (orderFromDate || orderToDate) {
+        const tsMs = parseAuditTimestamp(o.createdAt, o.verifiedAt);
+        if (!matchesAuditDateRange(tsMs, orderFromDate, orderToDate)) return false;
+      }
+      if (!query) return true;
+      return (
+        (o.reference || '').toLowerCase().includes(query) ||
+        (o.email || '').toLowerCase().includes(query) ||
+        (o.purchaseType || '').toLowerCase().includes(query) ||
+        (o.channel || '').toLowerCase().includes(query) ||
+        (o.targetDomain || '').toLowerCase().includes(query) ||
+        (o.apiKeyLabel || '').toLowerCase().includes(query)
+      );
+    });
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (orderSortField === 'date') {
+        cmp =
+          parseAuditTimestamp(a.createdAt, a.verifiedAt) -
+          parseAuditTimestamp(b.createdAt, b.verifiedAt);
+      } else if (orderSortField === 'amount') {
+        cmp = (a.amountKes || 0) - (b.amountKes || 0);
+      } else if (orderSortField === 'status') {
+        cmp = (a.status || '').localeCompare(b.status || '');
+      }
+      return orderSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [
+    data?.overview.orders,
+    orderStatusFilter,
+    orderSearch,
+    orderFromDate,
+    orderToDate,
+    orderSortField,
+    orderSortDir,
+  ]);
+
+  const paginatedOrders = useMemo(
+    () => paginateSlice(filteredOrders, orderPage, orderPageSize),
+    [filteredOrders, orderPage, orderPageSize]
+  );
+
+  useEffect(() => {
+    setOrderPage(1);
+  }, [orderStatusFilter, orderSearch, orderFromDate, orderToDate, orderSortField, orderSortDir]);
 
   const allUsers = useMemo(() => data?.overview.users ?? [], [data?.overview.users]);
 
@@ -435,7 +714,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const filteredUsers = useMemo(() => {
     const query = userSearch.trim().toLowerCase();
-    return allUsers.filter((u) => {
+    const filtered = allUsers.filter((u) => {
       if (userStatusFilter === 'active' && u.blocked) return false;
       if (userStatusFilter === 'blocked' && !u.blocked) return false;
       if (userStatusFilter === 'revoked' && !u.freeChecksRevoked) return false;
@@ -446,6 +725,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ) {
         return false;
       }
+      if (userFromDate || userToDate) {
+        const tsMs = parseAuditTimestamp(u.updatedAt, u.createdAt);
+        if (!matchesAuditDateRange(tsMs, userFromDate, userToDate)) return false;
+      }
       if (!query) return true;
       return (
         (u.name || '').toLowerCase().includes(query) ||
@@ -455,7 +738,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (u.sharedIpEmails || []).some((e) => e.toLowerCase().includes(query))
       );
     });
-  }, [allUsers, userSearch, userStatusFilter]);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (userSortField === 'updatedAt') {
+        cmp =
+          parseAuditTimestamp(a.updatedAt, a.createdAt) -
+          parseAuditTimestamp(b.updatedAt, b.createdAt);
+      } else if (userSortField === 'createdAt') {
+        cmp = parseAuditTimestamp(a.createdAt) - parseAuditTimestamp(b.createdAt);
+      } else if (userSortField === 'used') {
+        cmp = (a.totalChecksUsed || 0) - (b.totalChecksUsed || 0);
+      } else if (userSortField === 'balance') {
+        cmp =
+          (a.freeChecksRemaining + a.paidChecksRemaining) -
+          (b.freeChecksRemaining + b.paidChecksRemaining);
+      }
+      return userSortDir === 'desc' ? -cmp : cmp;
+    });
+  }, [allUsers, userSearch, userStatusFilter, userFromDate, userToDate, userSortField, userSortDir]);
+
+  const paginatedUsers = useMemo(
+    () => paginateSlice(filteredUsers, userPage, userPageSize),
+    [filteredUsers, userPage, userPageSize]
+  );
+
+  useEffect(() => {
+    setUserPage(1);
+  }, [userSearch, userStatusFilter, userFromDate, userToDate, userSortField, userSortDir]);
 
   const BLOCK_REASON_OPTIONS = [
     'Duplicate email / multiple accounts created to abuse free checks',
@@ -1038,6 +1348,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => exportAdminServiceOrdersToExcel(filteredServiceOrders)}
+                disabled={!filteredServiceOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminServiceOrdersToPdf(filteredServiceOrders)}
+                disabled={!filteredServiceOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminServiceOrdersToCsv(filteredServiceOrders)}
                 disabled={!filteredServiceOrders.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -1058,27 +1388,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          <AuditFilterBar
+            fromDate={serviceOrderFromDate}
+            toDate={serviceOrderToDate}
+            onFromDateChange={setServiceOrderFromDate}
+            onToDateChange={setServiceOrderToDate}
+            sortDirection={serviceOrderSortDir}
+            onSortDirectionChange={setServiceOrderSortDir}
+            sortField={serviceOrderSortField}
+            onSortFieldChange={(f) => setServiceOrderSortField(f as 'date' | 'total')}
+            sortOptions={[
+              { value: 'date', label: 'Order Date' },
+              { value: 'total', label: 'Total Amount' },
+            ]}
+            compact
+          />
+
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
             {!filteredServiceOrders.length ? (
               <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                No WhatsApp KRA service orders recorded yet. Every order forwarded from PIN verification, invalid PIN prompts, or the Services Portal appears here.
+                No WhatsApp KRA service orders match this filter yet.
               </div>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
                   <tr>
-                    <th className="p-3">Time</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Time"
+                        active={serviceOrderSortField === 'date'}
+                        direction={serviceOrderSortDir}
+                        onClick={() => {
+                          if (serviceOrderSortField === 'date') {
+                            setServiceOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setServiceOrderSortField('date');
+                            setServiceOrderSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Customer</th>
                     <th className="p-3">PIN / ID</th>
                     <th className="p-3">Ordered Services</th>
-                    <th className="p-3">Total</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Total"
+                        active={serviceOrderSortField === 'total'}
+                        direction={serviceOrderSortDir}
+                        onClick={() => {
+                          if (serviceOrderSortField === 'total') {
+                            setServiceOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setServiceOrderSortField('total');
+                            setServiceOrderSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Source</th>
                     <th className="p-3">Instructions / Note</th>
                     <th className="p-3 text-right">Admin</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredServiceOrders.map((order) => {
+                  {paginatedServiceOrders.pageItems.map((order) => {
                     const isConfirming =
                       confirmTarget?.kind === 'serviceOrder' && confirmTarget.id === order.id;
                     const sourceLabel =
@@ -1193,6 +1567,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             )}
           </div>
+
+          <AuditPaginationBar
+            totalItems={filteredServiceOrders.length}
+            page={paginatedServiceOrders.currentPage}
+            pageSize={serviceOrderPageSize}
+            onPageChange={setServiceOrderPage}
+            onPageSizeChange={setServiceOrderPageSize}
+            itemLabel="service orders"
+          />
         </div>
       )}
 
@@ -1223,10 +1606,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Show All
                 </button>
               )}
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'success', label: 'Success' },
+                  { id: 'failed', label: 'Failed' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setUserLogStatusFilter(st.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    userLogStatusFilter === st.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 md:w-64">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] md:w-56">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1239,9 +1642,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => exportAdminUserLogsToExcel(filteredUserLogs)}
+                disabled={!filteredUserLogs.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminUserLogsToPdf(filteredUserLogs)}
+                disabled={!filteredUserLogs.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminUserLogsToCsv(filteredUserLogs)}
                 disabled={!filteredUserLogs.length}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 text-[#F6821F]" />
                 <span>Export CSV</span>
@@ -1251,7 +1674,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="button"
                 onClick={() => setConfirmTarget({ kind: 'clear', scope: 'userLogs' })}
                 disabled={!allUserLogs.length}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete All</span>
@@ -1259,26 +1682,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          <AuditFilterBar
+            fromDate={userLogFromDate}
+            toDate={userLogToDate}
+            onFromDateChange={setUserLogFromDate}
+            onToDateChange={setUserLogToDate}
+            sortDirection={userLogSortDir}
+            onSortDirectionChange={setUserLogSortDir}
+            sortField={userLogSortField}
+            onSortFieldChange={(f) => setUserLogSortField(f as 'date' | 'mode' | 'status')}
+            sortOptions={[
+              { value: 'date', label: 'Check Date' },
+              { value: 'mode', label: 'Tool Type' },
+              { value: 'status', label: 'Result Status' },
+            ]}
+            compact
+          />
+
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
             {!filteredUserLogs.length ? (
               <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                No user check logs recorded yet. Every ID, PIN, Obligations, and Bulk check performed by users appears here.
+                No user check logs match this filter yet.
               </div>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
                   <tr>
-                    <th className="p-3">Time</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Time"
+                        active={userLogSortField === 'date'}
+                        direction={userLogSortDir}
+                        onClick={() => {
+                          if (userLogSortField === 'date') {
+                            setUserLogSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setUserLogSortField('date');
+                            setUserLogSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">User</th>
-                    <th className="p-3">Tool</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Tool"
+                        active={userLogSortField === 'mode'}
+                        direction={userLogSortDir}
+                        onClick={() => {
+                          if (userLogSortField === 'mode') {
+                            setUserLogSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setUserLogSortField('mode');
+                            setUserLogSortDir('asc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Input</th>
                     <th className="p-3">Result / Taxpayer</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Status"
+                        active={userLogSortField === 'status'}
+                        direction={userLogSortDir}
+                        onClick={() => {
+                          if (userLogSortField === 'status') {
+                            setUserLogSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setUserLogSortField('status');
+                            setUserLogSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3 text-right">Admin</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredUserLogs.map((log) => {
+                  {paginatedUserLogs.pageItems.map((log) => {
                     const isConfirming =
                       confirmTarget?.kind === 'userLog' &&
                       confirmTarget.sub === log.userSub &&
@@ -1359,6 +1841,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             )}
           </div>
+
+          <AuditPaginationBar
+            totalItems={filteredUserLogs.length}
+            page={paginatedUserLogs.currentPage}
+            pageSize={userLogPageSize}
+            onPageChange={setUserLogPage}
+            onPageSizeChange={setUserLogPageSize}
+            itemLabel="check logs"
+          />
         </div>
       )}
 
@@ -1390,8 +1881,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 md:w-64">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] md:w-56">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1404,9 +1895,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => exportAdminVisitorsToExcel(filteredVisitors)}
+                disabled={!filteredVisitors.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminVisitorsToPdf(filteredVisitors)}
+                disabled={!filteredVisitors.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminVisitorsToCsv(filteredVisitors)}
                 disabled={!filteredVisitors.length}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 text-[#F6821F]" />
                 <span>Export CSV</span>
@@ -1416,13 +1927,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="button"
                 onClick={() => setConfirmTarget({ kind: 'clear', scope: 'visitors' })}
                 disabled={!(data?.overview.visitors?.length)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear Visitors</span>
               </button>
             </div>
           </div>
+
+          <AuditFilterBar
+            fromDate={customerFromDate}
+            toDate={customerToDate}
+            onFromDateChange={setCustomerFromDate}
+            onToDateChange={setCustomerToDate}
+            sortDirection={customerSortDir}
+            onSortDirectionChange={setCustomerSortDir}
+            sortField={customerSortField}
+            onSortFieldChange={(f) => setCustomerSortField(f as 'lastSeen' | 'visits' | 'checks')}
+            sortOptions={[
+              { value: 'lastSeen', label: 'Last Seen Date' },
+              { value: 'visits', label: 'Visit Count' },
+              { value: 'checks', label: 'Checks Completed' },
+            ]}
+            compact
+          />
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
             {!filteredVisitors.length ? (
@@ -1437,13 +1965,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <th className="p-3">Email</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Device &amp; IP</th>
-                    <th className="p-3">Visits / Checks</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Visits / Checks"
+                        active={customerSortField === 'visits' || customerSortField === 'checks'}
+                        direction={customerSortDir}
+                        onClick={() => {
+                          if (customerSortField === 'visits') {
+                            setCustomerSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setCustomerSortField('visits');
+                            setCustomerSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Last Action</th>
-                    <th className="p-3">Last Seen</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Last Seen"
+                        active={customerSortField === 'lastSeen'}
+                        direction={customerSortDir}
+                        onClick={() => {
+                          if (customerSortField === 'lastSeen') {
+                            setCustomerSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setCustomerSortField('lastSeen');
+                            setCustomerSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredVisitors.map((v) => {
+                  {paginatedVisitors.pageItems.map((v) => {
                     const badge = getCustomerBadge(v.accountType);
                     return (
                       <tr key={v.visitorId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -1473,7 +2029,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {v.ip || '—'}
                           </div>
                         </td>
-                        <td className="p-3 font-mono">
+                        <td className="p-3 font-mono tabular-nums">
                           <span className="font-bold text-slate-900 dark:text-white">{v.visitCount}</span> visits •{' '}
                           <span className="font-bold text-emerald-600 dark:text-emerald-400">
                             {v.checksCompleted}
@@ -1483,7 +2039,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[180px] truncate">
                           {v.lastAction || 'visit'}
                         </td>
-                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
                           {new Date(v.lastSeenAt).toLocaleString()}
                         </td>
                       </tr>
@@ -1493,6 +2049,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             )}
           </div>
+
+          <AuditPaginationBar
+            totalItems={filteredVisitors.length}
+            page={paginatedVisitors.currentPage}
+            pageSize={customerPageSize}
+            onPageChange={setCustomerPage}
+            onPageSizeChange={setCustomerPageSize}
+            itemLabel="customers"
+          />
         </div>
       )}
 
@@ -1527,7 +2092,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[190px] md:w-64">
+              <div className="relative flex-1 min-w-[180px] md:w-56">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1540,9 +2105,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => exportAdminSystemEventsToExcel(filteredSystemEvents)}
+                disabled={!filteredSystemEvents.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminSystemEventsToPdf(filteredSystemEvents)}
+                disabled={!filteredSystemEvents.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminSystemEventsToCsv(filteredSystemEvents)}
+                disabled={!filteredSystemEvents.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setConfirmTarget({ kind: 'clear', scope: 'events' })}
                 disabled={!(data?.overview.systemEvents?.length)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold border border-red-200 dark:border-red-900/50 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear Live Events</span>
@@ -1550,7 +2145,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmTarget({ kind: 'clear', scope: 'all' })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Purge All Logs</span>
@@ -1558,9 +2153,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          <AuditFilterBar
+            fromDate={eventFromDate}
+            toDate={eventToDate}
+            onFromDateChange={setEventFromDate}
+            onToDateChange={setEventToDate}
+            sortDirection={eventSortDir}
+            onSortDirectionChange={setEventSortDir}
+            sortField={eventSortField}
+            onSortFieldChange={(f) => setEventSortField(f as 'date' | 'action' | 'status')}
+            sortOptions={[
+              { value: 'date', label: 'Timestamp' },
+              { value: 'action', label: 'Action Type' },
+              { value: 'status', label: 'Status' },
+            ]}
+            compact
+          />
+
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Showing <strong>{filteredSystemEvents.length}</strong> of{' '}
-            <strong>{data?.overview.systemEvents?.length ?? 0}</strong> permanent records (every login, logout, ID/PIN/Obligations/Bulk check, API call, payment, and visit) stored unless deleted by Admin.
+            Matched <strong className="tabular-nums">{filteredSystemEvents.length}</strong> of{' '}
+            <strong className="tabular-nums">{data?.overview.systemEvents?.length ?? 0}</strong> permanent audit records (every login, logout, ID/PIN/Obligations/Bulk check, API call, payment, and visit).
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
@@ -1572,18 +2184,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
                   <tr>
-                    <th className="p-3">Timestamp</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Timestamp"
+                        active={eventSortField === 'date'}
+                        direction={eventSortDir}
+                        onClick={() => {
+                          if (eventSortField === 'date') {
+                            setEventSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setEventSortField('date');
+                            setEventSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Customer / Visitor</th>
-                    <th className="p-3">Action</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Action"
+                        active={eventSortField === 'action'}
+                        direction={eventSortDir}
+                        onClick={() => {
+                          if (eventSortField === 'action') {
+                            setEventSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setEventSortField('action');
+                            setEventSortDir('asc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Input</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Status"
+                        active={eventSortField === 'status'}
+                        direction={eventSortDir}
+                        onClick={() => {
+                          if (eventSortField === 'status') {
+                            setEventSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setEventSortField('status');
+                            setEventSortDir('asc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Device / IP</th>
                     <th className="p-3">Detail</th>
                     <th className="p-3 text-right">Admin</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredSystemEvents.map((ev) => {
+                  {paginatedSystemEvents.pageItems.map((ev) => {
                     const isConfirming = confirmTarget?.kind === 'event' && confirmTarget.id === ev.id;
                     const lowerStatus = (ev.status || '').toLowerCase();
                     const isSuccessStatus = lowerStatus === 'success' || lowerStatus === 'ok';
@@ -1591,7 +2245,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       lowerStatus === 'failed' || lowerStatus === 'blocked' || lowerStatus === 'error';
                     return (
                       <tr key={ev.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
                           {new Date(ev.createdAt).toLocaleString()}
                         </td>
                         <td className="p-3">
@@ -1667,6 +2321,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             )}
           </div>
+
+          <AuditPaginationBar
+            totalItems={filteredSystemEvents.length}
+            page={paginatedSystemEvents.currentPage}
+            pageSize={eventPageSize}
+            onPageChange={setEventPage}
+            onPageSizeChange={setEventPageSize}
+            itemLabel="events"
+          />
         </div>
       )}
 
@@ -1765,65 +2428,204 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Orders & Payments Table */}
       {subTab === 'orders' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          {!data?.overview.orders.length ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No orders or Paystack payments recorded yet.
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Orders' },
+                  { id: 'success', label: 'Paid / Success' },
+                  { id: 'pending', label: 'Pending' },
+                  { id: 'failed', label: 'Failed' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    orderStatusFilter === f.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
-                <tr>
-                  <th className="p-3">Reference</th>
-                  <th className="p-3">Email</th>
-                  <th className="p-3">Type</th>
-                  <th className="p-3">Amount</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Channel</th>
-                  <th className="p-3">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {data.overview.orders.map((order) => (
-                  <tr key={order.reference} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="p-3 font-mono font-semibold text-slate-900 dark:text-white">
-                      {order.reference}
-                    </td>
-                    <td className="p-3 text-slate-700 dark:text-slate-300">{order.email}</td>
-                    <td className="p-3">
-                      {order.purchaseType === 'site_license'
-                        ? `Clone License (${order.targetDomain || 'custom'})`
-                        : order.purchaseType === 'api_key'
-                        ? `Annual API Key (${order.apiKeyLabel || '1 Year'})`
-                        : `${order.checksCount} Check(s)`}
-                    </td>
-                    <td className="p-3 font-bold text-slate-900 dark:text-white">
-                      KSh {order.amountKes.toLocaleString()}
-                    </td>
-                    <td className="p-3">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                          order.status === 'success'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                            : order.status === 'failed'
-                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
-                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {order.status}
-                      </span>
-                    </td>
-                    <td className="p-3 text-slate-500 dark:text-slate-400">
-                      {order.channel || '—'}
-                    </td>
-                    <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {new Date(order.createdAt).toLocaleString()}
-                    </td>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] md:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search reference, email, channel..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => exportAdminOrdersToExcel(filteredOrders)}
+                disabled={!filteredOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminOrdersToPdf(filteredOrders)}
+                disabled={!filteredOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminOrdersToCsv(filteredOrders)}
+                disabled={!filteredOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <AuditFilterBar
+            fromDate={orderFromDate}
+            toDate={orderToDate}
+            onFromDateChange={setOrderFromDate}
+            onToDateChange={setOrderToDate}
+            sortDirection={orderSortDir}
+            onSortDirectionChange={setOrderSortDir}
+            sortField={orderSortField}
+            onSortFieldChange={(f) => setOrderSortField(f as 'date' | 'amount' | 'status')}
+            sortOptions={[
+              { value: 'date', label: 'Payment Date' },
+              { value: 'amount', label: 'Amount (KES)' },
+              { value: 'status', label: 'Status' },
+            ]}
+            compact
+          />
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredOrders.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No orders or Paystack payments match this filter yet.
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">Reference</th>
+                    <th className="p-3">Email</th>
+                    <th className="p-3">Type</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Amount"
+                        active={orderSortField === 'amount'}
+                        direction={orderSortDir}
+                        onClick={() => {
+                          if (orderSortField === 'amount') {
+                            setOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setOrderSortField('amount');
+                            setOrderSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Status"
+                        active={orderSortField === 'status'}
+                        direction={orderSortDir}
+                        onClick={() => {
+                          if (orderSortField === 'status') {
+                            setOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setOrderSortField('status');
+                            setOrderSortDir('asc');
+                          }
+                        }}
+                      />
+                    </th>
+                    <th className="p-3">Channel</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Date"
+                        active={orderSortField === 'date'}
+                        direction={orderSortDir}
+                        onClick={() => {
+                          if (orderSortField === 'date') {
+                            setOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setOrderSortField('date');
+                            setOrderSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {paginatedOrders.pageItems.map((order) => (
+                    <tr key={order.reference} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="p-3 font-mono font-semibold text-slate-900 dark:text-white">
+                        {order.reference}
+                      </td>
+                      <td className="p-3 text-slate-700 dark:text-slate-300">{order.email}</td>
+                      <td className="p-3">
+                        {order.purchaseType === 'site_license'
+                          ? `Clone License (${order.targetDomain || 'custom'})`
+                          : order.purchaseType === 'api_key'
+                          ? `Annual API Key (${order.apiKeyLabel || '1 Year'})`
+                          : `${order.checksCount} Check(s)`}
+                      </td>
+                      <td className="p-3 font-bold text-slate-900 dark:text-white tabular-nums">
+                        KSh {order.amountKes.toLocaleString()}
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                            order.status === 'success'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : order.status === 'failed'
+                              ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {order.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-slate-500 dark:text-slate-400">
+                        {order.channel || '—'}
+                      </td>
+                      <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                        {new Date(order.createdAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <AuditPaginationBar
+            totalItems={filteredOrders.length}
+            page={paginatedOrders.currentPage}
+            pageSize={orderPageSize}
+            onPageChange={setOrderPage}
+            onPageSizeChange={setOrderPageSize}
+            itemLabel="orders"
+          />
         </div>
       )}
 
@@ -1856,17 +2658,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </div>
 
-            <div className="relative flex-1 min-w-[200px] md:max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search name, email, IP, shared account..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
-              />
+            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+              <div className="relative flex-1 min-w-[190px] md:max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search name, email, IP, shared account..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => exportAdminUsersToExcel(filteredUsers)}
+                disabled={!filteredUsers.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminUsersToPdf(filteredUsers)}
+                disabled={!filteredUsers.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => exportAdminUsersToCsv(filteredUsers)}
+                disabled={!filteredUsers.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold border border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Export CSV</span>
+              </button>
             </div>
           </div>
+
+          <AuditFilterBar
+            fromDate={userFromDate}
+            toDate={userToDate}
+            onFromDateChange={setUserFromDate}
+            onToDateChange={setUserToDate}
+            sortDirection={userSortDir}
+            onSortDirectionChange={setUserSortDir}
+            sortField={userSortField}
+            onSortFieldChange={(f) =>
+              setUserSortField(f as 'updatedAt' | 'createdAt' | 'used' | 'balance')
+            }
+            sortOptions={[
+              { value: 'updatedAt', label: 'Last Active Date' },
+              { value: 'createdAt', label: 'Created Date' },
+              { value: 'used', label: 'Checks Used' },
+              { value: 'balance', label: 'Checks Balance' },
+            ]}
+            compact
+          />
 
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             Showing <strong className="tabular-nums">{filteredUsers.length}</strong> of{' '}
@@ -1884,15 +2738,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
                   <tr>
-                    <th className="p-3">User &amp; IP Signals</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="User & IP Signals"
+                        active={userSortField === 'updatedAt' || userSortField === 'createdAt'}
+                        direction={userSortDir}
+                        onClick={() => {
+                          if (userSortField === 'updatedAt') {
+                            setUserSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setUserSortField('updatedAt');
+                            setUserSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Status</th>
-                    <th className="p-3">Balances &amp; Used</th>
+                    <th className="p-3">
+                      <SortableHeaderButton
+                        label="Balances & Used"
+                        active={userSortField === 'used' || userSortField === 'balance'}
+                        direction={userSortDir}
+                        onClick={() => {
+                          if (userSortField === 'used') {
+                            setUserSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setUserSortField('used');
+                            setUserSortDir('desc');
+                          }
+                        }}
+                      />
+                    </th>
                     <th className="p-3">Award Free Checks</th>
                     <th className="p-3 text-right">Moderation &amp; Logs</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredUsers.map((u) => {
+                  {paginatedUsers.pageItems.map((u) => {
                     const logCount = userLogCountsBySub[u.sub] || 0;
                     const adminEmail = (data?.adminEmail || 'martin.mbuco@gmail.com').toLowerCase();
                     const isProtectedAdmin = u.email.toLowerCase() === adminEmail;
@@ -2108,6 +2990,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             )}
           </div>
+
+          <AuditPaginationBar
+            totalItems={filteredUsers.length}
+            page={paginatedUsers.currentPage}
+            pageSize={userPageSize}
+            onPageChange={setUserPage}
+            onPageSizeChange={setUserPageSize}
+            itemLabel="accounts"
+          />
         </div>
       )}
 
