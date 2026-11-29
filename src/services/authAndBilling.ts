@@ -158,6 +158,8 @@ export async function fetchPublicAuthConfig(): Promise<PublicAuthConfig> {
 export async function fetchCurrentSession(): Promise<{
   authenticated: boolean;
   offlineFallback?: boolean;
+  blocked?: boolean;
+  blockedMessage?: string;
   user: AuthUser | null;
   credits: CreditsSummary | null;
   transactions: PaymentTransaction[];
@@ -170,6 +172,23 @@ export async function fetchCurrentSession(): Promise<{
       },
       credentials: 'include',
     });
+
+    if (res.status === 403) {
+      const blockedData = await res.json().catch(() => ({}));
+      if (blockedData?.error === 'USER_BLOCKED' || blockedData?.blocked) {
+        setStoredSessionToken(null);
+        setStoredUserSnapshot(null, null);
+        return {
+          authenticated: false,
+          blocked: true,
+          blockedMessage:
+            blockedData.message || 'Your account has been suspended by the administrator.',
+          user: null,
+          credits: null,
+          transactions: [],
+        };
+      }
+    }
 
     if (!res.ok) {
       // Keep user logged in across transient 5xx/cold-start errors until explicit logout
@@ -503,6 +522,17 @@ export async function savePinToPocket(payload: {
     setStoredSessionToken(data._sessionToken);
   }
   if (!res.ok) {
+    if (res.status === 403 && (data.error === 'USER_BLOCKED' || data.blocked)) {
+      setStoredSessionToken(null);
+      setStoredUserSnapshot(null, null);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kra-user-blocked', {
+            detail: { message: data.message || 'Your account has been suspended by the administrator.' },
+          })
+        );
+      }
+    }
     const err: any = new Error(data.message || 'Failed to save PIN to pocket.');
     err.code = data.error;
     err.status = res.status;
@@ -803,6 +833,71 @@ export async function updateTaxStationLiveStatus(live: boolean): Promise<{
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.message || 'Failed to update Tax Station visibility status.');
+  }
+  return data;
+}
+
+export async function adminSetUserBlocked(
+  sub: string,
+  blocked: boolean,
+  reason?: string
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(sub)}/block`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({ blocked, reason }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to update user block status.');
+  }
+  return data;
+}
+
+export async function adminRevokeUserFreeChecks(
+  sub: string,
+  options?: { duplicateSuspected?: boolean; reason?: string }
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(sub)}/revoke-free-checks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      duplicateSuspected: options?.duplicateSuspected ?? true,
+      reason: options?.reason,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to remove free checks.');
+  }
+  return data;
+}
+
+export async function adminAwardUserFreeChecks(
+  sub: string,
+  count: number,
+  mode: 'add' | 'set' = 'add'
+): Promise<{ ok: boolean; freeChecksRemaining?: number }> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(sub)}/award-checks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({ count, mode }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || 'Failed to award free checks.');
   }
   return data;
 }

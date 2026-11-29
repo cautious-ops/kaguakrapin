@@ -25,6 +25,11 @@ import {
   upsertLoginUser,
   ensureGuestUser,
   hydrateUserFromSession,
+  findCanonicalLoginUser,
+  getUserBySub,
+  setUserBlockedStatus,
+  revokeUserFreeChecks,
+  awardUserFreeChecks,
   getUserCreditsSummary,
   consumeCheckCredit,
   createPendingTransaction,
@@ -628,6 +633,27 @@ function extractRawBearerOrApiKey(req: express.Request): string {
   return '';
 }
 
+function buildBlockedMessage(user: UserRecord): string {
+  const reason = user.blockedReason ? ` Reason: ${user.blockedReason}.` : '';
+  return `Your account (${user.email}) has been suspended by the administrator.${reason} Contact support if you believe this is an error.`;
+}
+
+function sendBlockedUserResponse(
+  req: express.Request,
+  res: express.Response,
+  user: UserRecord,
+  clearCookie = true
+): void {
+  if (clearCookie) {
+    clearSessionCookie(res, req);
+  }
+  res.status(403).json({
+    error: 'USER_BLOCKED',
+    blocked: true,
+    message: buildBlockedMessage(user),
+  });
+}
+
 function requireAuthenticatedUser(
   req: express.Request,
   res: express.Response,
@@ -674,6 +700,14 @@ function requireAuthenticatedUser(
           error: 'API_KEY_EXPIRED',
           message: `This annual Developer API Key expired on ${new Date(matched.record.expiresAt).toLocaleDateString()}. Renew for KSh ${API_KEY_ANNUAL_PRICE_KES}/year via Paystack.`,
         });
+        return null;
+      }
+
+      const keyOwner =
+        findCanonicalLoginUser(matched.record.userSub, matched.record.email) ||
+        (matched.record.userSub ? getUserBySub(matched.record.userSub) : null);
+      if (keyOwner?.blocked) {
+        sendBlockedUserResponse(req, res, keyOwner, false);
         return null;
       }
 
@@ -725,7 +759,21 @@ function requireAuthenticatedUser(
     return null;
   }
 
-  return hydrateUserFromSession(session);
+  const hydrated = hydrateUserFromSession(session);
+  if (hydrated.blocked) {
+    trackCustomerFromRequest(req, {
+      user: hydrated,
+      action: 'auth_prompt',
+      input: attemptedInput,
+      status: 'USER_BLOCKED',
+      detail: `Blocked account attempted ${req.path}`,
+      incrementAttempt: Boolean(attemptedInput),
+    });
+    sendBlockedUserResponse(req, res, hydrated, true);
+    return null;
+  }
+
+  return hydrated;
 }
 
 function requireCheckCredits(
@@ -734,6 +782,18 @@ function requireCheckCredits(
   req?: express.Request,
   attemptedInput?: string
 ): UserRecord | null {
+  if (user.blocked) {
+    if (req) {
+      sendBlockedUserResponse(req, res, user, true);
+    } else {
+      res.status(403).json({
+        error: 'USER_BLOCKED',
+        blocked: true,
+        message: buildBlockedMessage(user),
+      });
+    }
+    return null;
+  }
   if (req && requestApiKeyMap.has(req)) {
     return user;
   }
@@ -749,7 +809,9 @@ function requireCheckCredits(
         action: 'payment_prompt',
         input: attemptedInput,
         status: 'PAYMENT_REQUIRED',
-        detail: 'Check balance exhausted — Paystack top-up prompted',
+        detail: user.freeChecksRevoked
+          ? 'Free checks removed (duplicate account flag) — Paystack top-up prompted'
+          : 'Check balance exhausted — Paystack top-up prompted',
         incrementAttempt: Boolean(attemptedInput),
       });
     }
@@ -757,12 +819,13 @@ function requireCheckCredits(
       error: 'PAYMENT_REQUIRED',
       message: user.isGuest
         ? `Your paid check pass is used up. Top up from KSh ${MIN_PAYSTACK_AMOUNT_KES} (${MIN_PAYSTACK_CHECKS} checks) via Paystack.`
+        : user.freeChecksRevoked
+        ? `Your complimentary free checks were removed because a duplicate account was flagged. Purchase checks from KSh ${MIN_PAYSTACK_AMOUNT_KES} (${MIN_PAYSTACK_CHECKS} checks at KSh ${PRICE_PER_CHECK_KES}/check) via Paystack.`
         : `All ${FREE_CHECKS_ALLOWANCE} free checks are used. Purchase checks from KSh ${MIN_PAYSTACK_AMOUNT_KES} (${MIN_PAYSTACK_CHECKS} checks at KSh ${PRICE_PER_CHECK_KES}/check) via Paystack.`,
       credits: summary,
     });
     return null;
   }
-
   return user;
 }
 
@@ -1166,6 +1229,18 @@ const handleAuthCallback: express.RequestHandler = async (req, res) => {
       picture: profile.picture,
     });
 
+    if (user.blocked) {
+      clearSessionCookie(res, req);
+      trackCustomerFromRequest(req, {
+        user,
+        action: 'login',
+        status: 'BLOCKED',
+        detail: `Blocked account denied login: ${user.email}`,
+      });
+      await flushPersistence();
+      return respondAuthError(buildBlockedMessage(user));
+    }
+
     const sessionToken = issueUserSessionToken(user);
     setSessionCookie(res, sessionToken, req);
     trackCustomerFromRequest(req, {
@@ -1214,6 +1289,44 @@ const handleAuthCallback: express.RequestHandler = async (req, res) => {
 };
 
 app.get(['/auth/callback', '/auth/callback/'], handleAuthCallback);
+
+app.get('/sitemap.xml', async (_req, res) => {
+  await ensureStoreHydrated();
+  const flags = getFeatureFlags();
+  const baseUrl = `https://${DEFAULT_KEYS.DOMAIN}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const urls: Array<{ loc: string; changefreq: string; priority: string }> = [
+    { loc: `${baseUrl}/`, changefreq: 'daily', priority: '1.0' },
+    { loc: `${baseUrl}/verify-pin`, changefreq: 'weekly', priority: '0.9' },
+    { loc: `${baseUrl}/tax-obligations`, changefreq: 'weekly', priority: '0.9' },
+    ...(flags.vatExemptionLive
+      ? [{ loc: `${baseUrl}/vat-exemption`, changefreq: 'weekly', priority: '0.8' }]
+      : []),
+    ...(flags.importCertificateLive
+      ? [{ loc: `${baseUrl}/import-certificate`, changefreq: 'weekly', priority: '0.8' }]
+      : []),
+    ...(flags.taxStationLive
+      ? [{ loc: `${baseUrl}/tax-station`, changefreq: 'weekly', priority: '0.8' }]
+      : []),
+    { loc: `${baseUrl}/bulk-checker`, changefreq: 'weekly', priority: '0.8' },
+    { loc: `${baseUrl}/kra-services`, changefreq: 'weekly', priority: '0.8' },
+    { loc: `${baseUrl}/sitemap`, changefreq: 'weekly', priority: '0.6' },
+  ];
+
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...urls.map(
+      (u) =>
+        `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+    ),
+    '</urlset>',
+  ].join('\n');
+
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.status(200).send(xml);
+});
 
 // Record every customer/visitor opening or interacting with the app (not only logged-in users)
 app.post('/api/analytics/visit', async (req, res) => {
@@ -1269,6 +1382,20 @@ app.get('/api/auth/me', async (req, res) => {
   }
 
   const user = hydrateUserFromSession(session);
+  if (user.blocked) {
+    clearSessionCookie(res, req);
+    await flushPersistence();
+    return res.status(403).json({
+      authenticated: false,
+      blocked: true,
+      error: 'USER_BLOCKED',
+      message: buildBlockedMessage(user),
+      user: null,
+      credits: null,
+      transactions: [],
+    });
+  }
+
   const refreshedToken = issueUserSessionToken(user);
   setSessionCookie(res, refreshedToken, req);
   trackCustomerFromRequest(req, {
@@ -1722,6 +1849,101 @@ app.post('/api/admin/logs/clear', async (req, res) => {
   return res.json({ ok: true });
 });
 
+// Admin User Moderation: Block/Unblock, Revoke 10 Free Checks (Duplicate Account), and Award Free Checks
+app.post('/api/admin/users/:sub/block', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const admin = requireAuthenticatedUser(req, res);
+  if (!admin) return;
+  if (!isAdminEmail(admin.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const targetSub = decodeURIComponent(req.params.sub || '');
+  const blocked = Boolean(req.body?.blocked);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+  const result = setUserBlockedStatus(targetSub, blocked, reason, admin.email);
+  if (result.ok === false) {
+    return res.status(result.status).json({ error: 'MODERATION_FAILED', message: result.error });
+  }
+
+  trackCustomerFromRequest(req, {
+    user: result.user,
+    action: 'login',
+    status: blocked ? 'BLOCKED' : 'UNBLOCKED',
+    detail: blocked
+      ? `Admin blocked ${result.user.email}${result.user.blockedReason ? ` (${result.user.blockedReason})` : ''}`
+      : `Admin unblocked ${result.user.email}`,
+  });
+
+  await flushPersistence();
+  return res.json({ ok: true, user: result.user });
+});
+
+app.post('/api/admin/users/:sub/revoke-free-checks', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const admin = requireAuthenticatedUser(req, res);
+  if (!admin) return;
+  if (!isAdminEmail(admin.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const targetSub = decodeURIComponent(req.params.sub || '');
+  const duplicateSuspected =
+    req.body?.duplicateSuspected === undefined ? true : Boolean(req.body.duplicateSuspected);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+  const result = revokeUserFreeChecks(targetSub, {
+    duplicateSuspected,
+    reason,
+    adminEmail: admin.email,
+  });
+  if (result.ok === false) {
+    return res.status(result.status).json({ error: 'MODERATION_FAILED', message: result.error });
+  }
+
+  trackCustomerFromRequest(req, {
+    user: result.user,
+    action: 'payment_prompt',
+    status: 'FREE_CHECKS_REVOKED',
+    detail: `Admin removed 10 free checks for ${result.user.email} (${
+      duplicateSuspected ? 'Duplicate suspected' : 'Admin adjustment'
+    })`,
+  });
+
+  await flushPersistence();
+  return res.json({ ok: true, user: result.user });
+});
+
+app.post('/api/admin/users/:sub/award-checks', async (req, res) => {
+  await ensureStoreHydrated(true);
+  const admin = requireAuthenticatedUser(req, res);
+  if (!admin) return;
+  if (!isAdminEmail(admin.email)) {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator access is restricted.' });
+  }
+
+  const targetSub = decodeURIComponent(req.params.sub || '');
+  const count = Number(req.body?.count);
+  const mode: 'add' | 'set' = req.body?.mode === 'set' ? 'set' : 'add';
+  const result = awardUserFreeChecks(targetSub, count, mode, admin.email);
+  if (result.ok === false) {
+    return res.status(result.status).json({ error: 'INVALID_AWARD', message: result.error });
+  }
+
+  trackCustomerFromRequest(req, {
+    user: result.user,
+    action: 'payment',
+    status: 'AWARDED_FREE_CHECKS',
+    detail: `Admin ${mode === 'set' ? 'set free balance to' : 'awarded'} ${Math.floor(count)} free check(s) for ${result.user.email} (Balance: ${result.freeChecksRemaining})`,
+  });
+
+  await flushPersistence();
+  return res.json({
+    ok: true,
+    user: result.user,
+    freeChecksRemaining: result.freeChecksRemaining,
+  });
+});
+
 app.post('/api/services/order', async (req, res) => {
   await ensureStoreHydrated();
   const session = extractSessionFromRequest(req);
@@ -1962,6 +2184,10 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
 
   const session = extractSessionFromRequest(req);
   let user = session ? hydrateUserFromSession(session) : null;
+  if (user?.blocked) {
+    sendBlockedUserResponse(req, res, user, true);
+    return;
+  }
 
   const defaultGuestEmail = (process.env.DEFAULT_GUEST_EMAIL || 'mwashcyber@gmail.com').trim();
   const rawGuestEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
@@ -1972,6 +2198,11 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
         error: 'EMAIL_REQUIRED',
         message: 'Enter a valid email address for your Paystack receipt.',
       });
+    }
+    const existingByEmail = findCanonicalLoginUser(undefined, guestEmail);
+    if (existingByEmail?.blocked) {
+      sendBlockedUserResponse(req, res, existingByEmail, false);
+      return;
     }
     const guestSub = `guest:${crypto.randomBytes(8).toString('hex')}`;
     user = ensureGuestUser(guestSub, guestEmail);
@@ -2100,6 +2331,10 @@ app.post('/api/payments/paystack/initialize-license', async (req, res) => {
 
   const session = extractSessionFromRequest(req);
   const authedUser = session ? hydrateUserFromSession(session) : null;
+  if (authedUser?.blocked) {
+    sendBlockedUserResponse(req, res, authedUser, true);
+    return;
+  }
   const email = (typeof req.body?.email === 'string' && req.body.email.trim()) || authedUser?.email || '';
   const targetDomain = (typeof req.body?.targetDomain === 'string' && req.body.targetDomain.trim()) || 'custom-domain';
 
@@ -2108,6 +2343,11 @@ app.post('/api/payments/paystack/initialize-license', async (req, res) => {
       error: 'EMAIL_REQUIRED',
       message: 'Please enter a valid email address to receive your site clone license.',
     });
+  }
+  const existingLicenseOwner = findCanonicalLoginUser(undefined, email);
+  if (existingLicenseOwner?.blocked) {
+    sendBlockedUserResponse(req, res, existingLicenseOwner, false);
+    return;
   }
 
   const amountKes = SITE_LICENSE_PRICE_KES;
@@ -2188,6 +2428,10 @@ app.post('/api/payments/paystack/initialize-api-key', async (req, res) => {
 
   const session = extractSessionFromRequest(req);
   const authedUser = session ? hydrateUserFromSession(session) : null;
+  if (authedUser?.blocked) {
+    sendBlockedUserResponse(req, res, authedUser, true);
+    return;
+  }
   const email = (
     (typeof req.body?.email === 'string' && req.body.email.trim()) ||
     authedUser?.email ||
@@ -2202,6 +2446,11 @@ app.post('/api/payments/paystack/initialize-api-key', async (req, res) => {
       error: 'EMAIL_REQUIRED',
       message: 'Please enter a valid email address to issue and manage your annual API key.',
     });
+  }
+  const existingApiKeyOwner = findCanonicalLoginUser(undefined, email);
+  if (existingApiKeyOwner?.blocked) {
+    sendBlockedUserResponse(req, res, existingApiKeyOwner, false);
+    return;
   }
 
   const amountKes = API_KEY_ANNUAL_PRICE_KES;
@@ -4505,18 +4754,30 @@ app.post('/api/user/pocket', async (req, res) => {
 
   try {
     const result = (await performIdLookup(cleanId, taxpayerType, mode === 'sandbox' ? 'sandbox' : 'live', req)) as any;
-    if (result.ErrorCode || result.ErrorMessage || !result.TaxpayerPIN) {
-      return res.status(404).json({
-        error: 'PIN_NOT_FOUND',
-        message: result.ErrorMessage || 'No KRA PIN was found for that ID number.',
-      });
-    }
-
     const deduction = consumeCheckCredit(user.sub, 1);
     const updatedUser = deduction.ok ? deduction.user : user;
     const updatedCredits = getUserCreditsSummary(updatedUser);
     const refreshedToken = issueUserSessionToken(updatedUser);
     setSessionCookie(res, refreshedToken, req);
+
+    if (result.ErrorCode || result.ErrorMessage || !result.TaxpayerPIN) {
+      trackCustomerFromRequest(req, {
+        user: updatedUser,
+        action: 'pocket',
+        input: cleanId,
+        status: 'FAILED',
+        detail: result.ErrorMessage || 'PIN not found for ID',
+        incrementAttempt: true,
+        incrementCompleted: true,
+      });
+      await flushPersistence();
+      return res.status(404).json({
+        error: 'PIN_NOT_FOUND',
+        message: result.ErrorMessage || 'No KRA PIN was found for that ID number.',
+        _credits: updatedCredits,
+        _sessionToken: refreshedToken,
+      });
+    }
 
     const saveResult = savePinToUserPocket(user.sub, {
       pin: result.TaxpayerPIN,

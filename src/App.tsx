@@ -35,6 +35,9 @@ const PinPocket = lazy(() => import('./components/PinPocket').then((m) => ({ def
 const KraServicesShowcase = lazy(() =>
   import('./components/KraServicesShowcase').then((m) => ({ default: m.KraServicesShowcase }))
 );
+const SitemapPage = lazy(() =>
+  import('./components/SitemapPage').then((m) => ({ default: m.SitemapPage }))
+);
 const ActivityHistory = lazy(() =>
   import('./components/ActivityHistory').then((m) => ({ default: m.ActivityHistory }))
 );
@@ -157,6 +160,65 @@ function mergeLogsClient(primary: ActivityCheckLog[], secondary: ActivityCheckLo
     .slice(0, 500);
 }
 
+const CANONICAL_ORIGIN = 'https://krachecker.mwashcyber.co.ke';
+
+const TAB_TO_PATH: Record<ActiveTab, string> = {
+  'id-lookup': '/',
+  'pin-verify': '/verify-pin',
+  obligations: '/tax-obligations',
+  'vat-exemption': '/vat-exemption',
+  'import-cert': '/import-certificate',
+  'tax-station': '/tax-station',
+  bulk: '/bulk-checker',
+  pocket: '/pin-pocket',
+  history: '/activity-log',
+  services: '/kra-services',
+  sitemap: '/sitemap',
+  settings: '/settings',
+  admin: '/admin',
+};
+
+const PATH_TO_TAB: Record<string, ActiveTab> = {
+  '/': 'id-lookup',
+  '/index.html': 'id-lookup',
+  '/verify-pin': 'pin-verify',
+  '/tax-obligations': 'obligations',
+  '/vat-exemption': 'vat-exemption',
+  '/import-certificate': 'import-cert',
+  '/tax-station': 'tax-station',
+  '/bulk-checker': 'bulk',
+  '/pin-pocket': 'pocket',
+  '/activity-log': 'history',
+  '/kra-services': 'services',
+  '/sitemap': 'sitemap',
+  '/settings': 'settings',
+  '/admin': 'admin',
+};
+
+const PUBLIC_INDEXABLE_TABS = new Set<ActiveTab>([
+  'id-lookup',
+  'pin-verify',
+  'obligations',
+  'vat-exemption',
+  'import-cert',
+  'tax-station',
+  'bulk',
+  'services',
+  'sitemap',
+]);
+
+function normalizePathname(raw: string): string {
+  const cleaned = (raw || '/').replace(/\/+$/, '');
+  return cleaned || '/';
+}
+
+function getTabFromCurrentLocation(): { tab: ActiveTab; isKnownRoute: boolean } {
+  if (typeof window === 'undefined') return { tab: 'id-lookup', isKnownRoute: true };
+  const path = normalizePathname(window.location.pathname).toLowerCase();
+  const matched = PATH_TO_TAB[path];
+  return matched ? { tab: matched, isKnownRoute: true } : { tab: 'id-lookup', isKnownRoute: false };
+}
+
 export default function App() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     try {
@@ -176,7 +238,9 @@ export default function App() {
   });
   const darkMode = themePreference === 'system' ? systemDark : themePreference === 'dark';
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('id-lookup');
+  const [{ tab: initialTab, isKnownRoute: initialKnownRoute }] = useState(getTabFromCurrentLocation);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab);
+  const [isKnownRoute, setIsKnownRoute] = useState<boolean>(initialKnownRoute);
   const [apiSettings, setApiSettings] = useState<ApiSettings>(getStoredApiSettings);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('developer-api');
@@ -309,20 +373,45 @@ export default function App() {
     setAdminRefreshCounter((c) => c + 1);
   }, []);
 
+  const navigateToTab = useCallback((tab: ActiveTab, replace = false) => {
+    setActiveTab(tab);
+    setIsKnownRoute(true);
+    if (typeof window !== 'undefined') {
+      const targetPath = TAB_TO_PATH[tab] || '/';
+      if (normalizePathname(window.location.pathname) !== targetPath) {
+        if (replace) {
+          window.history.replaceState(null, '', targetPath);
+        } else {
+          window.history.pushState(null, '', targetPath);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const { tab, isKnownRoute: known } = getTabFromCurrentLocation();
+      setActiveTab(tab);
+      setIsKnownRoute(known);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Ensure restricted tabs remain inaccessible when unauthorized or pre-live
   useEffect(() => {
     if (!isAdmin && activeTab === 'admin') {
-      setActiveTab('id-lookup');
+      navigateToTab('id-lookup', true);
     } else if (!showVatExemption && activeTab === 'vat-exemption') {
-      setActiveTab('id-lookup');
+      navigateToTab('id-lookup', true);
     } else if (!showImportCertificate && activeTab === 'import-cert') {
-      setActiveTab('id-lookup');
+      navigateToTab('id-lookup', true);
     } else if (!showTaxStation && activeTab === 'tax-station') {
-      setActiveTab('id-lookup');
+      navigateToTab('id-lookup', true);
     }
-  }, [isAdmin, showVatExemption, showImportCertificate, showTaxStation, activeTab]);
+  }, [isAdmin, showVatExemption, showImportCertificate, showTaxStation, activeTab, navigateToTab]);
 
-  // Dynamic SEO Title, Meta Description & Canonical URL sync per active section
+  // Dynamic SEO Title, Meta Description, Robots & Locked Production Canonical URL sync per active section
   useEffect(() => {
     const seoByTab: Record<ActiveTab, { title: string; description: string }> = {
       'id-lookup': {
@@ -370,6 +459,11 @@ export default function App() {
         description:
           'Access fast KRA PIN registration, retrieval, nil returns, P9 filing, TCC applications, and compliance services in Kenya.',
       },
+      sitemap: {
+        title: 'Sitemap – KRA PIN Checker Tools & Pages',
+        description:
+          'Browse all KRA PIN Checker verification tools, tax obligation lookups, bulk Excel processor, e-services, and XML sitemap.',
+      },
       history: {
         title: 'Verification Logs & Activity History – KRA PIN Checker',
         description:
@@ -389,7 +483,9 @@ export default function App() {
     const current = seoByTab[activeTab] || seoByTab['id-lookup'];
     document.title = current.title;
 
-    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    const isPublicIndexable = isKnownRoute && PUBLIC_INDEXABLE_TABS.has(activeTab);
+    const canonicalPath = isPublicIndexable ? TAB_TO_PATH[activeTab] || '/' : '/';
+    const canonicalUrl = `${CANONICAL_ORIGIN}${canonicalPath}`;
     const canonicalEl = document.querySelector('link[rel="canonical"]');
     if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
 
@@ -398,13 +494,19 @@ export default function App() {
       if (el) el.setAttribute('content', content);
     };
 
+    setMeta(
+      'meta[name="robots"]',
+      isPublicIndexable
+        ? 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+        : 'noindex, follow'
+    );
     setMeta('meta[name="description"]', current.description);
     setMeta('meta[property="og:title"]', current.title);
     setMeta('meta[property="og:description"]', current.description);
     setMeta('meta[property="og:url"]', canonicalUrl);
     setMeta('meta[name="twitter:title"]', current.title);
     setMeta('meta[name="twitter:description"]', current.description);
-  }, [activeTab]);
+  }, [activeTab, isKnownRoute]);
 
   // Real-time Admin Notifications: SSE stream + serverless polling fallback
   useEffect(() => {
@@ -593,7 +695,19 @@ export default function App() {
         fetchCurrentSession(),
       ]);
       if (cfg) setAuthConfig(cfg);
-      if (session.authenticated && session.user) {
+      if (session.blocked) {
+        setUser(null);
+        setCredits(null);
+        const msg =
+          session.blockedMessage ||
+          'Your account has been suspended by the administrator.';
+        setAuthError(msg);
+        showToast({
+          type: 'error',
+          title: 'Account Suspended',
+          message: msg,
+        });
+      } else if (session.authenticated && session.user) {
         setUser(session.user);
         setCredits(session.credits);
         if (!session.offlineFallback) {
@@ -613,7 +727,25 @@ export default function App() {
     } catch (err) {
       console.warn('Failed to load session:', err);
     }
-  }, []);
+  }, [showToast]);
+
+  useEffect(() => {
+    const onUserBlocked = (e: Event) => {
+      const msg =
+        (e as CustomEvent<{ message?: string }>).detail?.message ||
+        'Your account has been suspended by the administrator.';
+      setUser(null);
+      setCredits(null);
+      setAuthError(msg);
+      showToast({
+        type: 'error',
+        title: 'Account Suspended',
+        message: msg,
+      });
+    };
+    window.addEventListener('kra-user-blocked', onUserBlocked);
+    return () => window.removeEventListener('kra-user-blocked', onUserBlocked);
+  }, [showToast]);
 
   // Silently renew persistent session when returning to app or regaining connectivity
   useEffect(() => {
@@ -1172,6 +1304,15 @@ export default function App() {
       } catch (err: any) {
         if (err instanceof KraAuthRequiredError || err?.status === 401) {
           setIsAuthModalOpen(true);
+        } else if (err?.code === 'USER_BLOCKED' || err?.status === 403) {
+          setUser(null);
+          setCredits(null);
+          setAuthError(err.message || 'Your account has been suspended by the administrator.');
+          showToast({
+            type: 'error',
+            title: 'Account Suspended',
+            message: err.message || 'Your account has been suspended by the administrator.',
+          });
         } else {
           showToast({
             type: 'error',
@@ -1187,19 +1328,19 @@ export default function App() {
   // Cross-tab actions
   const handleSelectPinForVerify = (pin: string) => {
     setTargetPinForVerify(pin);
-    setActiveTab('pin-verify');
+    navigateToTab('pin-verify');
   };
 
   const handleSelectPinForObligations = (pin: string) => {
     setTargetPinForObligations(pin);
-    setActiveTab('obligations');
+    navigateToTab('obligations');
   };
 
   const handleOpenServicesWithContext = useCallback((context: VerifiedOrderContext) => {
     setServiceOrderContext(context);
-    setActiveTab('services');
+    navigateToTab('services');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  }, [navigateToTab]);
 
   const handleMarkNotificationsRead = useCallback(async () => {
     try {
@@ -1291,7 +1432,7 @@ export default function App() {
         darkMode={darkMode}
         onToggleDarkMode={() => setThemePreference(darkMode ? 'light' : 'dark')}
         onOpenSettings={() => {
-          setActiveTab('settings');
+          navigateToTab('settings');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         apiSettings={apiSettings}
@@ -1307,7 +1448,7 @@ export default function App() {
         adminNotifications={adminNotifications}
         unreadNotificationsCount={unreadNotificationsCount}
         onMarkNotificationsRead={handleMarkNotificationsRead}
-        onOpenAdminDashboard={() => setActiveTab('admin')}
+        onOpenAdminDashboard={() => navigateToTab('admin')}
         desktopAlertsEnabled={desktopAlertsEnabled}
         onToggleDesktopAlerts={handleToggleDesktopAlerts}
         openNotifPanelSignal={openNotifPanelSignal}
@@ -1359,6 +1500,22 @@ export default function App() {
             </div>
           )}
 
+        {authError && !user && (
+          <div
+            role="alert"
+            className="mb-3 px-3.5 py-3 rounded-2xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3 text-xs text-red-800 dark:text-red-200"
+          >
+            <span className="font-semibold">{authError}</span>
+            <button
+              type="button"
+              onClick={() => setAuthError(null)}
+              className="px-2.5 py-1 rounded-lg bg-red-100 dark:bg-red-900/50 hover:bg-red-200 dark:hover:bg-red-900 font-bold shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Login & Credits Status Strip */}
         <CreditsBanner
           user={user}
@@ -1376,7 +1533,7 @@ export default function App() {
         {/* Tab Navigation (Top on Desktop, Fixed Thumb Bar on Mobile) */}
         <TabNavigation
           activeTab={activeTab}
-          onChangeTab={setActiveTab}
+          onChangeTab={(tab) => navigateToTab(tab)}
           bulkCount={bulkCount}
           pocketCount={pocket.length}
           isAdmin={isAdmin}
@@ -1388,25 +1545,7 @@ export default function App() {
           taxStationTestMode={isAdmin && !taxStationLive}
         />
 
-        {/* Persistent Clickable Privacy Notice Bar (Visible on Every Tab) */}
-        <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
-            <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span className="leading-snug">
-              <strong>Kenya Data Protection Notice:</strong> Your details are encrypted, never sold, and handled under ODPC &amp; Data Protection Act, 2019 guidelines.
-            </span>
-          </div>
-          <button
-            type="button"
-            id="global-privacy-notice-btn"
-            onClick={() => setIsPrivacyModalOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition-colors cursor-pointer shrink-0"
-          >
-            <span>Read Privacy Notice</span>
-          </button>
-        </div>
-
-        {/* Main Workspace Area */}
+        {/* Main Workspace Area (Elevated cleanly above the fold for immediate H1 + tool visibility) */}
         <main className="space-y-5 transition-all duration-150">
           <Suspense
             fallback={
@@ -1551,6 +1690,15 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'sitemap' && (
+              <SitemapPage
+                onNavigateTab={(tab) => navigateToTab(tab)}
+                showVatExemption={showVatExemption}
+                showImportCertificate={showImportCertificate}
+                showTaxStation={showTaxStation}
+              />
+            )}
+
             {activeTab === 'history' && (
               <ActivityHistory
                 logs={logs}
@@ -1558,6 +1706,7 @@ export default function App() {
                 isAdmin={isAdmin}
                 onClearLogs={handleClearLogs}
                 onOpenPrivacyNotice={() => setIsPrivacyModalOpen(true)}
+                onNotify={showToast}
                 highlightedLogId={highlightedLogId}
                 highlightedPin={highlightedPin}
               />
@@ -1585,7 +1734,7 @@ export default function App() {
                   setSettingsInitialTab(isAdmin ? tab : 'developer-api');
                   setIsSettingsOpen(true);
                 }}
-                onNavigateTab={(tab) => setActiveTab(tab)}
+                onNavigateTab={(tab) => navigateToTab(tab)}
                 onOpenClone={() => setIsCloneModalOpen(true)}
                 onNotify={showToast}
               />
@@ -1621,14 +1770,38 @@ export default function App() {
             )}
 
             {/* Featured KRA Services Strip on primary checker tabs */}
-            {activeTab !== 'services' && activeTab !== 'admin' && activeTab !== 'settings' && (
-              <KraServicesShowcase
-                compact
-                onViewAll={() => setActiveTab('services')}
-              />
-            )}
+            {activeTab !== 'services' &&
+              activeTab !== 'sitemap' &&
+              activeTab !== 'admin' &&
+              activeTab !== 'settings' && (
+                <KraServicesShowcase
+                  compact
+                  onViewAll={() => {
+                    navigateToTab('services');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                />
+              )}
           </Suspense>
         </main>
+
+        {/* Persistent Clickable Privacy Notice Bar (Visible on Every Tab without pushing H1 below the fold) */}
+        <div className="mt-5 px-3.5 py-2.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
+            <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="leading-snug">
+              <strong>Kenya Data Protection Notice:</strong> Your details are encrypted, never sold, and handled under ODPC &amp; Data Protection Act, 2019 guidelines.
+            </span>
+          </div>
+          <button
+            type="button"
+            id="global-privacy-notice-btn"
+            onClick={() => setIsPrivacyModalOpen(true)}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition-colors cursor-pointer shrink-0"
+          >
+            <span>Read Privacy Notice</span>
+          </button>
+        </div>
 
         {/* Footer */}
         <SeoFooter
@@ -1637,6 +1810,10 @@ export default function App() {
           onOpenApiKeys={() => {
             setSettingsInitialTab('developer-api');
             setIsSettingsOpen(true);
+          }}
+          onNavigateTab={(tab) => {
+            navigateToTab(tab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           siteLicensePriceKes={licensePrice}
           apiKeyAnnualPriceKes={apiKeyAnnualPriceKes}

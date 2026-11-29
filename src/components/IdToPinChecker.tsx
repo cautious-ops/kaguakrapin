@@ -14,13 +14,14 @@ import {
   FileCheck2,
 } from 'lucide-react';
 import { TaxpayerType, IdLookupResult, ApiSettings, CreditsSummary, SavedPinRecord } from '../types';
-import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
+import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface IdToPinCheckerProps {
   apiSettings: ApiSettings;
@@ -191,7 +192,11 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
         onNotify({ type: 'error', title: 'Lookup Failed', message: msg });
       }
     } catch (err: any) {
-      if (err instanceof KraAuthRequiredError) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setOfferNewPin(false);
+        setError(err.message);
+        onNotify({ type: 'error', title: 'Account Suspended', message: err.message });
+      } else if (err instanceof KraAuthRequiredError) {
         setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Login or Pay From KSh 20', message: err.message });
@@ -447,6 +452,20 @@ export const IdToPinChecker: React.FC<IdToPinCheckerProps> = ({
                 </button>
               </div>
             </div>
+
+            <SharePinButton
+              id="share-retrieved-pin-card-btn"
+              variant="prominent"
+              layout="banner"
+              data={{
+                pin: result.TaxpayerPIN,
+                taxpayerName: result.TaxpayerName,
+                idNumber: result.TaxpayerID || idNumber.trim(),
+                taxpayerType: result.TaxpayerType || taxpayerType,
+                status: result.Status || 'Active',
+              }}
+              onNotify={onNotify}
+            />
 
             {/* Details Grid */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">

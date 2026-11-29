@@ -29,6 +29,7 @@ import {
   checkImportCertificate,
   KraAuthRequiredError,
   KraPaymentRequiredError,
+  KraBlockedError,
 } from '../services/kraApi';
 import { updateImportCertificateLiveStatus } from '../services/authAndBilling';
 import { BrandWatermark } from './BrandWatermark';
@@ -37,6 +38,7 @@ import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import type { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface ImportCertificateCheckerProps {
   apiSettings: ApiSettings;
@@ -183,6 +185,17 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
           : data.response_message,
       });
     } catch (err: any) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setOfferNewPin(false);
+        setError(err.message);
+        onNotify({
+          type: 'error',
+          title: 'Account Suspended',
+          message: err.message,
+        });
+        return;
+      }
+
       if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED') {
         setOfferNewPin(false);
         onRequireAuth();
@@ -627,6 +640,22 @@ export const ImportCertificateChecker: React.FC<ImportCertificateCheckerProps> =
                   )}
                 </div>
               </div>
+
+              {isResultValid && pinLooksValid && (
+                <SharePinButton
+                  id="share-import-cert-pin-card-btn"
+                  variant="prominent"
+                  layout="banner"
+                  data={{
+                    pin: activePin,
+                    taxpayerName: details.taxPayerName,
+                    idNumber: rows[0]?.certiNo,
+                    taxpayerType: activePin.startsWith('P') ? 'COMP' : 'KE',
+                    status: `${rows.length} Import Cert(s) Approved`,
+                  }}
+                  onNotify={onNotify}
+                />
+              )}
 
               {pinLooksValid && (
                 <div className="flex flex-wrap items-center gap-2">

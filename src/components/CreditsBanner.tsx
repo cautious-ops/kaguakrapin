@@ -67,6 +67,7 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
   const freeRem = credits?.freeChecksRemaining ?? 0;
   const paidRem = credits?.paidChecksRemaining ?? 0;
   const freeAllowance = credits?.freeAllowance ?? 10;
+  const freeChecksRevoked = Boolean(credits?.freeChecksRevoked);
   const isGuest = Boolean(user.isGuest);
   const isOut = !isUnlimited && remaining <= 0;
   const isLow = !isUnlimited && remaining > 0 && remaining <= 3;
@@ -100,14 +101,20 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
               {isUnlimited
                 ? 'Unlimited Admin Checks Active'
                 : isOut
-                ? `Checks exhausted — Top up from KSh ${minAmountKes} (${minChecks} checks)`
+                ? freeChecksRevoked
+                  ? `Free checks removed — Top up from KSh ${minAmountKes} (${minChecks} checks)`
+                  : `Checks exhausted — Top up from KSh ${minAmountKes} (${minChecks} checks)`
                 : `${remaining} Check${remaining === 1 ? '' : 's'} Remaining`}
             </span>
-            <span className="text-[11px] font-mono font-normal text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-mono font-normal text-slate-500 dark:text-slate-400 tabular-nums">
               {isUnlimited
                 ? `(Admin Account • ${credits?.totalChecksUsed ?? 0} total checks run)`
                 : isGuest
                 ? `(Paid Pass: ${paidRem} • Or login for 10 free)`
+                : freeChecksRevoked
+                ? `(10 free removed • Paid: ${paidRem})`
+                : freeRem > freeAllowance
+                ? `(Free + Awarded: ${freeRem} • Paid: ${paidRem})`
                 : `(Free: ${freeRem}/${freeAllowance} • Paid: ${paidRem})`}
             </span>
           </div>

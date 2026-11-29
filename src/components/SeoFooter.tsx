@@ -10,10 +10,13 @@ import {
   KeyRound,
 } from 'lucide-react';
 
+import type { ActiveTab } from './TabNavigation';
+
 interface SeoFooterProps {
   onOpenClone?: () => void;
   onOpenPrivacyNotice?: () => void;
   onOpenApiKeys?: () => void;
+  onNavigateTab?: (tab: ActiveTab) => void;
   siteLicensePriceKes?: number;
   apiKeyAnnualPriceKes?: number;
 }
@@ -22,6 +25,7 @@ export const SeoFooter: React.FC<SeoFooterProps> = ({
   onOpenClone,
   onOpenPrivacyNotice,
   onOpenApiKeys,
+  onNavigateTab,
   siteLicensePriceKes = 5000,
   apiKeyAnnualPriceKes = 1000,
 }) => {
@@ -197,6 +201,45 @@ export const SeoFooter: React.FC<SeoFooterProps> = ({
             )}
           </div>
         </div>
+        {/* Crawlable KRA Tool Links */}
+        <nav
+          aria-label="KRA PIN Checker Tools Directory"
+          className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs"
+        >
+          <span className="font-bold text-slate-700 dark:text-slate-300">KRA Tools:</span>
+          {(
+            [
+              { href: '/', tab: 'id-lookup', label: 'ID to KRA PIN Lookup' },
+              { href: '/verify-pin', tab: 'pin-verify', label: 'Verify KRA PIN Status' },
+              { href: '/tax-obligations', tab: 'obligations', label: 'Check Tax Obligations' },
+              { href: '/bulk-checker', tab: 'bulk', label: 'Bulk KRA PIN Checker' },
+              { href: '/kra-services', tab: 'services', label: 'Mwash Cyber KRA Services' },
+              { href: '/sitemap', tab: 'sitemap', label: 'Sitemap' },
+            ] as { href: string; tab: ActiveTab; label: string }[]
+          ).map((item) => (
+            <a
+              key={item.href}
+              href={item.href}
+              onClick={(e) => {
+                if (onNavigateTab) {
+                  e.preventDefault();
+                  onNavigateTab(item.tab);
+                }
+              }}
+              className="font-semibold text-[#F6821F] hover:underline"
+            >
+              {item.label}
+            </a>
+          ))}
+          <a
+            href="/sitemap.xml"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-slate-600 dark:text-slate-300 hover:text-[#F6821F] hover:underline"
+          >
+            XML Sitemap
+          </a>
+        </nav>
       </div>
 
       {/* Copyright & Disclaimer */}

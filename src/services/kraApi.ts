@@ -9,7 +9,7 @@ import {
   ApiSettings,
   CreditsSummary,
 } from '../types';
-import { getAuthHeaders, setStoredSessionToken } from './authAndBilling';
+import { getAuthHeaders, setStoredSessionToken, setStoredUserSnapshot } from './authAndBilling';
 
 const SETTINGS_KEY = 'kra_pin_checker_settings';
 
@@ -33,6 +33,16 @@ export class KraPaymentRequiredError extends Error {
     super(message);
     this.name = 'KraPaymentRequiredError';
     this.credits = credits;
+  }
+}
+
+export class KraBlockedError extends Error {
+  code = 'USER_BLOCKED' as const;
+  constructor(
+    message = 'Your account has been suspended by the administrator.'
+  ) {
+    super(message);
+    this.name = 'KraBlockedError';
   }
 }
 
@@ -103,6 +113,19 @@ async function handleApiResponse<T extends { _sessionToken?: string }>(response:
 
   if (response.status === 401 || data.error === 'AUTH_REQUIRED') {
     throw new KraAuthRequiredError(data.message);
+  }
+
+  if (response.status === 403 && (data.error === 'USER_BLOCKED' || data.blocked)) {
+    setStoredSessionToken(null);
+    setStoredUserSnapshot(null, null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kra-user-blocked', {
+          detail: { message: data.message || 'Your account has been suspended by the administrator.' },
+        })
+      );
+    }
+    throw new KraBlockedError(data.message);
   }
 
   if (response.status === 402 || data.error === 'PAYMENT_REQUIRED') {

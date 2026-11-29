@@ -105,6 +105,16 @@ export interface UserRecord {
   paidChecksRemaining: number;
   totalChecksUsed: number;
   creditedRefs?: string[];
+  blocked?: boolean;
+  blockedAt?: string;
+  blockedBy?: string;
+  blockedReason?: string;
+  duplicateSuspected?: boolean;
+  freeChecksRevoked?: boolean;
+  freeChecksRevokedAt?: string;
+  freeChecksRevokedReason?: string;
+  adminAwardedChecks?: number;
+  freeBalanceUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -114,6 +124,12 @@ export interface EmailFreeLedgerRecord {
   primarySub: string;
   freeChecksRemaining: number;
   totalChecksUsed: number;
+  freeChecksRevoked?: boolean;
+  freeChecksRevokedAt?: string;
+  freeChecksRevokedReason?: string;
+  duplicateSuspected?: boolean;
+  adminAwardedChecks?: number;
+  freeBalanceUpdatedAt?: string;
   claimedAt: string;
   updatedAt: string;
 }
@@ -561,11 +577,51 @@ function mergeCloudDb(cloud: Partial<DatabaseSchema>): void {
       if (!cur) {
         db.emailFreeLedger[key] = entry;
       } else {
+        const curBalTs = Date.parse(cur.freeBalanceUpdatedAt || '') || 0;
+        const entryBalTs = Date.parse(entry.freeBalanceUpdatedAt || '') || 0;
+        const preferEntryModeration = entryBalTs > curBalTs;
+        const preferCurModeration = curBalTs > entryBalTs;
+
+        let mergedRevoked = Boolean(cur.freeChecksRevoked || entry.freeChecksRevoked);
+        let mergedFree = Math.min(cur.freeChecksRemaining, entry.freeChecksRemaining);
+        let mergedRevokedAt = cur.freeChecksRevokedAt || entry.freeChecksRevokedAt;
+        let mergedRevokedReason = cur.freeChecksRevokedReason || entry.freeChecksRevokedReason;
+        let mergedDupSuspected = Boolean(cur.duplicateSuspected || entry.duplicateSuspected);
+        let mergedAwarded = Math.max(cur.adminAwardedChecks || 0, entry.adminAwardedChecks || 0);
+        let mergedBalTs =
+          entryBalTs >= curBalTs ? entry.freeBalanceUpdatedAt : cur.freeBalanceUpdatedAt;
+
+        if (preferEntryModeration) {
+          mergedRevoked = Boolean(entry.freeChecksRevoked);
+          mergedFree = mergedRevoked ? 0 : Math.max(0, entry.freeChecksRemaining);
+          mergedRevokedAt = entry.freeChecksRevokedAt;
+          mergedRevokedReason = entry.freeChecksRevokedReason;
+          mergedDupSuspected = Boolean(entry.duplicateSuspected);
+          mergedAwarded = Math.max(cur.adminAwardedChecks || 0, entry.adminAwardedChecks || 0);
+          mergedBalTs = entry.freeBalanceUpdatedAt;
+        } else if (preferCurModeration) {
+          mergedRevoked = Boolean(cur.freeChecksRevoked);
+          mergedFree = mergedRevoked ? 0 : Math.max(0, cur.freeChecksRemaining);
+          mergedRevokedAt = cur.freeChecksRevokedAt;
+          mergedRevokedReason = cur.freeChecksRevokedReason;
+          mergedDupSuspected = Boolean(cur.duplicateSuspected);
+          mergedAwarded = Math.max(cur.adminAwardedChecks || 0, entry.adminAwardedChecks || 0);
+          mergedBalTs = cur.freeBalanceUpdatedAt;
+        } else if (mergedRevoked) {
+          mergedFree = 0;
+        }
+
         db.emailFreeLedger[key] = {
           ...cur,
           ...entry,
           primarySub: cur.primarySub || entry.primarySub,
-          freeChecksRemaining: Math.min(cur.freeChecksRemaining, entry.freeChecksRemaining),
+          freeChecksRemaining: mergedFree,
+          freeChecksRevoked: mergedRevoked || undefined,
+          freeChecksRevokedAt: mergedRevoked ? mergedRevokedAt : undefined,
+          freeChecksRevokedReason: mergedRevoked ? mergedRevokedReason : undefined,
+          duplicateSuspected: mergedDupSuspected || undefined,
+          adminAwardedChecks: mergedAwarded || undefined,
+          freeBalanceUpdatedAt: mergedBalTs,
           totalChecksUsed: Math.max(cur.totalChecksUsed || 0, entry.totalChecksUsed || 0),
           claimedAt:
             Date.parse(cur.claimedAt || '') <= Date.parse(entry.claimedAt || '')
@@ -1063,9 +1119,12 @@ export function getUserCreditsSummary(user: UserRecord) {
     paidChecksRemaining: user.paidChecksRemaining,
     totalRemaining,
     totalChecksUsed: user.totalChecksUsed,
-    freeAllowance: user.isGuest ? 0 : FREE_CHECKS_ALLOWANCE,
+    freeAllowance: user.isGuest || user.freeChecksRevoked ? 0 : FREE_CHECKS_ALLOWANCE,
     isGuest: Boolean(user.isGuest),
     isUnlimited,
+    freeChecksRevoked: Boolean(user.freeChecksRevoked),
+    duplicateSuspected: Boolean(user.duplicateSuspected),
+    blocked: Boolean(user.blocked),
   };
 }
 
@@ -1092,6 +1151,17 @@ export function normalizeEmailForIdentity(email?: string | null): string {
   return `${local}@${domain}`;
 }
 
+function hasAdminManagedFreeBalance(
+  record?: Pick<UserRecord | EmailFreeLedgerRecord, 'freeBalanceUpdatedAt' | 'adminAwardedChecks' | 'freeChecksRevoked'> | null
+): boolean {
+  if (!record) return false;
+  return Boolean(
+    record.freeBalanceUpdatedAt ||
+      (record.adminAwardedChecks && record.adminAwardedChecks > 0) ||
+      record.freeChecksRevoked
+  );
+}
+
 function syncEmailFreeLedgerForUser(user: UserRecord): void {
   if (user.isGuest) return;
   const emailKey = normalizeEmailForIdentity(user.email);
@@ -1102,19 +1172,107 @@ function syncEmailFreeLedgerForUser(user: UserRecord): void {
   const now = new Date().toISOString();
 
   if (!existing) {
+    const isAdminManaged = hasAdminManagedFreeBalance(user);
+    const initialFree = user.freeChecksRevoked
+      ? 0
+      : isAdminManaged
+      ? Math.max(0, user.freeChecksRemaining)
+      : Math.max(0, Math.min(FREE_CHECKS_ALLOWANCE, user.freeChecksRemaining));
     db.emailFreeLedger[emailKey] = {
       emailKey,
       primarySub: user.sub,
-      freeChecksRemaining: Math.max(0, Math.min(FREE_CHECKS_ALLOWANCE, user.freeChecksRemaining)),
+      freeChecksRemaining: initialFree,
       totalChecksUsed: Math.max(0, user.totalChecksUsed),
+      freeChecksRevoked: user.freeChecksRevoked || undefined,
+      freeChecksRevokedAt: user.freeChecksRevoked ? user.freeChecksRevokedAt : undefined,
+      freeChecksRevokedReason: user.freeChecksRevoked ? user.freeChecksRevokedReason : undefined,
+      duplicateSuspected: user.duplicateSuspected || undefined,
+      adminAwardedChecks: user.adminAwardedChecks || undefined,
+      freeBalanceUpdatedAt: user.freeBalanceUpdatedAt,
       claimedAt: user.createdAt || now,
       updatedAt: user.updatedAt || now,
     };
     return;
   }
 
+  const userBalTs = Date.parse(user.freeBalanceUpdatedAt || '') || 0;
+  const ledgerBalTs = Date.parse(existing.freeBalanceUpdatedAt || '') || 0;
+
+  if (userBalTs > ledgerBalTs) {
+    existing.freeChecksRemaining = user.freeChecksRevoked
+      ? 0
+      : Math.max(0, user.freeChecksRemaining);
+    existing.freeChecksRevoked = user.freeChecksRevoked || undefined;
+    existing.freeChecksRevokedAt = user.freeChecksRevoked ? user.freeChecksRevokedAt : undefined;
+    existing.freeChecksRevokedReason = user.freeChecksRevoked
+      ? user.freeChecksRevokedReason
+      : undefined;
+    existing.duplicateSuspected = user.duplicateSuspected || undefined;
+    existing.adminAwardedChecks = Math.max(
+      existing.adminAwardedChecks || 0,
+      user.adminAwardedChecks || 0
+    ) || undefined;
+    existing.freeBalanceUpdatedAt = user.freeBalanceUpdatedAt;
+  } else if (ledgerBalTs > userBalTs) {
+    user.freeChecksRevoked = existing.freeChecksRevoked || undefined;
+    user.freeChecksRevokedAt = existing.freeChecksRevoked ? existing.freeChecksRevokedAt : undefined;
+    user.freeChecksRevokedReason = existing.freeChecksRevoked
+      ? existing.freeChecksRevokedReason
+      : undefined;
+    user.duplicateSuspected = existing.duplicateSuspected || user.duplicateSuspected || undefined;
+    user.adminAwardedChecks = Math.max(
+      existing.adminAwardedChecks || 0,
+      user.adminAwardedChecks || 0
+    ) || undefined;
+    user.freeBalanceUpdatedAt = existing.freeBalanceUpdatedAt;
+    if (existing.freeChecksRevoked) {
+      existing.freeChecksRemaining = 0;
+      user.freeChecksRemaining = 0;
+    } else {
+      const reconciled = Math.min(
+        Math.max(0, existing.freeChecksRemaining),
+        Math.max(0, user.freeChecksRemaining)
+      );
+      // If existing ledger was explicitly awarded/set by Admin more recently, honor its balance
+      existing.freeChecksRemaining = Math.max(0, existing.freeChecksRemaining);
+      user.freeChecksRemaining =
+        user.totalChecksUsed > (existing.totalChecksUsed || 0)
+          ? reconciled
+          : existing.freeChecksRemaining;
+      existing.freeChecksRemaining = user.freeChecksRemaining;
+    }
+  } else {
+    if (existing.freeChecksRevoked || user.freeChecksRevoked) {
+      existing.freeChecksRevoked = true;
+      existing.freeChecksRemaining = 0;
+      user.freeChecksRevoked = true;
+      user.freeChecksRemaining = 0;
+      user.freeChecksRevokedAt = user.freeChecksRevokedAt || existing.freeChecksRevokedAt;
+      user.freeChecksRevokedReason =
+        user.freeChecksRevokedReason || existing.freeChecksRevokedReason;
+      existing.freeChecksRevokedAt = user.freeChecksRevokedAt;
+      existing.freeChecksRevokedReason = user.freeChecksRevokedReason;
+    } else {
+      existing.freeChecksRemaining = Math.min(
+        existing.freeChecksRemaining,
+        Math.max(0, user.freeChecksRemaining)
+      );
+      if (user.freeChecksRemaining > existing.freeChecksRemaining) {
+        user.freeChecksRemaining = existing.freeChecksRemaining;
+      }
+    }
+    if (user.duplicateSuspected || existing.duplicateSuspected) {
+      existing.duplicateSuspected = true;
+      user.duplicateSuspected = true;
+    }
+    const maxAwarded = Math.max(existing.adminAwardedChecks || 0, user.adminAwardedChecks || 0);
+    if (maxAwarded > 0) {
+      existing.adminAwardedChecks = maxAwarded;
+      user.adminAwardedChecks = maxAwarded;
+    }
+  }
+
   existing.primarySub = user.sub;
-  existing.freeChecksRemaining = Math.min(existing.freeChecksRemaining, Math.max(0, user.freeChecksRemaining));
   existing.totalChecksUsed = Math.max(existing.totalChecksUsed || 0, user.totalChecksUsed || 0);
   existing.updatedAt = user.updatedAt || now;
 }
@@ -1192,9 +1350,24 @@ export function consolidateUsersByEmail(persistChanges = false): boolean {
     if (accounts.length <= 1) {
       if (accounts[0]) {
         const ledger = db.emailFreeLedger?.[emailKey];
-        if (ledger && accounts[0].freeChecksRemaining > ledger.freeChecksRemaining) {
-          accounts[0].freeChecksRemaining = ledger.freeChecksRemaining;
-          changed = true;
+        const userBalTs = Date.parse(accounts[0].freeBalanceUpdatedAt || '') || 0;
+        const ledgerBalTs = Date.parse(ledger?.freeBalanceUpdatedAt || '') || 0;
+        if (ledger && ledgerBalTs >= userBalTs) {
+          if (ledger.freeChecksRevoked && (!accounts[0].freeChecksRevoked || accounts[0].freeChecksRemaining > 0)) {
+            accounts[0].freeChecksRemaining = 0;
+            accounts[0].freeChecksRevoked = true;
+            accounts[0].freeChecksRevokedAt = ledger.freeChecksRevokedAt;
+            accounts[0].freeChecksRevokedReason = ledger.freeChecksRevokedReason;
+            accounts[0].duplicateSuspected = Boolean(ledger.duplicateSuspected || accounts[0].duplicateSuspected);
+            accounts[0].freeBalanceUpdatedAt = ledger.freeBalanceUpdatedAt;
+            changed = true;
+          } else if (accounts[0].freeChecksRemaining > ledger.freeChecksRemaining && ledgerBalTs > userBalTs) {
+            accounts[0].freeChecksRemaining = ledger.freeChecksRemaining;
+            changed = true;
+          } else if (!hasAdminManagedFreeBalance(accounts[0]) && accounts[0].freeChecksRemaining > ledger.freeChecksRemaining) {
+            accounts[0].freeChecksRemaining = ledger.freeChecksRemaining;
+            changed = true;
+          }
         }
         syncEmailFreeLedgerForUser(accounts[0]);
       }
@@ -1217,6 +1390,48 @@ export function consolidateUsersByEmail(persistChanges = false): boolean {
     let totalPaidRemaining = Math.max(0, primary.paidChecksRemaining || 0);
     let totalChecksUsed = Math.max(0, primary.totalChecksUsed || 0);
     let totalFreeConsumed = Math.max(0, FREE_CHECKS_ALLOWANCE - (primary.freeChecksRemaining ?? FREE_CHECKS_ALLOWANCE));
+    let anyBlocked = Boolean(primary.blocked);
+    let latestBlockedSource = primary.blocked ? primary : undefined;
+    let anyDupSuspected = Boolean(primary.duplicateSuspected);
+    let maxAwardedChecks = Math.max(0, primary.adminAwardedChecks || 0);
+
+    // Find newest admin-managed moderation decision across primary, duplicates, and ledger
+    const existingLedger = db.emailFreeLedger?.[emailKey];
+    let latestModerationRecord: {
+      ts: number;
+      freeChecksRemaining: number;
+      freeChecksRevoked?: boolean;
+      freeChecksRevokedAt?: string;
+      freeChecksRevokedReason?: string;
+      duplicateSuspected?: boolean;
+      freeBalanceUpdatedAt?: string;
+    } | null = primary.freeBalanceUpdatedAt
+      ? {
+          ts: Date.parse(primary.freeBalanceUpdatedAt) || 0,
+          freeChecksRemaining: primary.freeChecksRemaining,
+          freeChecksRevoked: primary.freeChecksRevoked,
+          freeChecksRevokedAt: primary.freeChecksRevokedAt,
+          freeChecksRevokedReason: primary.freeChecksRevokedReason,
+          duplicateSuspected: primary.duplicateSuspected,
+          freeBalanceUpdatedAt: primary.freeBalanceUpdatedAt,
+        }
+      : null;
+
+    if (existingLedger?.freeBalanceUpdatedAt) {
+      const ts = Date.parse(existingLedger.freeBalanceUpdatedAt) || 0;
+      if (!latestModerationRecord || ts > latestModerationRecord.ts) {
+        latestModerationRecord = {
+          ts,
+          freeChecksRemaining: existingLedger.freeChecksRemaining,
+          freeChecksRevoked: existingLedger.freeChecksRevoked,
+          freeChecksRevokedAt: existingLedger.freeChecksRevokedAt,
+          freeChecksRevokedReason: existingLedger.freeChecksRevokedReason,
+          duplicateSuspected: existingLedger.duplicateSuspected,
+          freeBalanceUpdatedAt: existingLedger.freeBalanceUpdatedAt,
+        };
+      }
+      maxAwardedChecks = Math.max(maxAwardedChecks, existingLedger.adminAwardedChecks || 0);
+    }
 
     for (const dup of duplicates) {
       linkedSubs.add(dup.sub);
@@ -1225,6 +1440,26 @@ export function consolidateUsersByEmail(persistChanges = false): boolean {
       totalPaidRemaining += Math.max(0, dup.paidChecksRemaining || 0);
       totalChecksUsed += Math.max(0, dup.totalChecksUsed || 0);
       totalFreeConsumed += Math.max(0, FREE_CHECKS_ALLOWANCE - (dup.freeChecksRemaining ?? FREE_CHECKS_ALLOWANCE));
+      if (dup.blocked && !isAdminEmail(primary.email)) {
+        anyBlocked = true;
+        if (!latestBlockedSource) latestBlockedSource = dup;
+      }
+      if (dup.duplicateSuspected) anyDupSuspected = true;
+      maxAwardedChecks = Math.max(maxAwardedChecks, dup.adminAwardedChecks || 0);
+      if (dup.freeBalanceUpdatedAt) {
+        const ts = Date.parse(dup.freeBalanceUpdatedAt) || 0;
+        if (!latestModerationRecord || ts > latestModerationRecord.ts) {
+          latestModerationRecord = {
+            ts,
+            freeChecksRemaining: dup.freeChecksRemaining,
+            freeChecksRevoked: dup.freeChecksRevoked,
+            freeChecksRevokedAt: dup.freeChecksRevokedAt,
+            freeChecksRevokedReason: dup.freeChecksRevokedReason,
+            duplicateSuspected: dup.duplicateSuspected,
+            freeBalanceUpdatedAt: dup.freeBalanceUpdatedAt,
+          };
+        }
+      }
 
       if (!primary.picture && dup.picture) primary.picture = dup.picture;
       if ((!primary.name || primary.name === 'KRA Checker User') && dup.name) primary.name = dup.name;
@@ -1235,10 +1470,45 @@ export function consolidateUsersByEmail(persistChanges = false): boolean {
       dirtyTracker.deleteUserSubs.add(dup.sub);
     }
 
-    const ledgerRemaining = db.emailFreeLedger?.[emailKey]?.freeChecksRemaining;
-    const computedFree = Math.max(0, FREE_CHECKS_ALLOWANCE - totalFreeConsumed);
-    primary.freeChecksRemaining =
-      typeof ledgerRemaining === 'number' ? Math.min(computedFree, ledgerRemaining) : computedFree;
+    const anyRevokedFallback =
+      Boolean(primary.freeChecksRevoked || existingLedger?.freeChecksRevoked) ||
+      duplicates.some((d) => Boolean(d.freeChecksRevoked));
+
+    if (latestModerationRecord) {
+      primary.freeChecksRevoked = latestModerationRecord.freeChecksRevoked || undefined;
+      primary.freeChecksRevokedAt = latestModerationRecord.freeChecksRevoked
+        ? latestModerationRecord.freeChecksRevokedAt
+        : undefined;
+      primary.freeChecksRevokedReason = latestModerationRecord.freeChecksRevoked
+        ? latestModerationRecord.freeChecksRevokedReason
+        : undefined;
+      primary.freeBalanceUpdatedAt = latestModerationRecord.freeBalanceUpdatedAt;
+      primary.freeChecksRemaining = primary.freeChecksRevoked
+        ? 0
+        : Math.max(0, latestModerationRecord.freeChecksRemaining);
+    } else if (anyRevokedFallback) {
+      primary.freeChecksRevoked = true;
+      primary.freeChecksRemaining = 0;
+    } else {
+      const ledgerRemaining = existingLedger?.freeChecksRemaining;
+      const computedFree = Math.max(0, FREE_CHECKS_ALLOWANCE - totalFreeConsumed);
+      primary.freeChecksRemaining =
+        typeof ledgerRemaining === 'number' ? Math.min(computedFree, ledgerRemaining) : computedFree;
+    }
+
+    if (anyBlocked && !isAdminEmail(primary.email) && latestBlockedSource) {
+      primary.blocked = true;
+      primary.blockedAt = primary.blockedAt || latestBlockedSource.blockedAt;
+      primary.blockedBy = primary.blockedBy || latestBlockedSource.blockedBy;
+      primary.blockedReason = primary.blockedReason || latestBlockedSource.blockedReason;
+    }
+    if (anyDupSuspected || existingLedger?.duplicateSuspected) {
+      primary.duplicateSuspected = true;
+    }
+    if (maxAwardedChecks > 0) {
+      primary.adminAwardedChecks = maxAwardedChecks;
+    }
+
     primary.paidChecksRemaining = totalPaidRemaining;
     primary.totalChecksUsed = totalChecksUsed;
     primary.linkedSubs = Array.from(linkedSubs);
@@ -1321,13 +1591,28 @@ export function hydrateUserFromSession(session: SessionPayload): UserRecord {
 
   const now = session.updatedAt || new Date().toISOString();
   const emailKey = !isGuest ? normalizeEmailForIdentity(session.email) : '';
-  const ledgerRemaining = emailKey ? db.emailFreeLedger?.[emailKey]?.freeChecksRemaining : undefined;
+  const ledger = emailKey ? db.emailFreeLedger?.[emailKey] : undefined;
   const rawFreeRemaining =
     typeof session.freeChecksRemaining === 'number'
       ? Math.max(0, session.freeChecksRemaining)
       : isGuest
       ? 0
       : FREE_CHECKS_ALLOWANCE;
+
+  let resolvedFreeRemaining = rawFreeRemaining;
+  if (ledger) {
+    if (ledger.freeChecksRevoked) {
+      resolvedFreeRemaining = 0;
+    } else if (hasAdminManagedFreeBalance(ledger)) {
+      const ledgerBalTs = Date.parse(ledger.freeBalanceUpdatedAt || '') || 0;
+      resolvedFreeRemaining =
+        ledgerBalTs >= sessionUpdatedMs
+          ? Math.max(0, ledger.freeChecksRemaining)
+          : Math.max(0, rawFreeRemaining);
+    } else {
+      resolvedFreeRemaining = Math.min(rawFreeRemaining, ledger.freeChecksRemaining);
+    }
+  }
 
   const hydrated: UserRecord = {
     sub: session.sub,
@@ -1336,8 +1621,7 @@ export function hydrateUserFromSession(session: SessionPayload): UserRecord {
     name: session.name || (isGuest ? 'Paid Check Pass' : session.email.split('@')[0] || 'KRA Checker User'),
     picture: session.picture,
     isGuest,
-    freeChecksRemaining:
-      typeof ledgerRemaining === 'number' ? Math.min(rawFreeRemaining, ledgerRemaining) : rawFreeRemaining,
+    freeChecksRemaining: resolvedFreeRemaining,
     paidChecksRemaining:
       typeof session.paidChecksRemaining === 'number'
         ? Math.max(0, session.paidChecksRemaining)
@@ -1347,6 +1631,16 @@ export function hydrateUserFromSession(session: SessionPayload): UserRecord {
         ? Math.max(0, session.totalChecksUsed)
         : 0,
     creditedRefs: Array.isArray(session.creditedRefs) ? [...session.creditedRefs] : existing?.creditedRefs || [],
+    blocked: existing?.blocked,
+    blockedAt: existing?.blockedAt,
+    blockedBy: existing?.blockedBy,
+    blockedReason: existing?.blockedReason,
+    duplicateSuspected: ledger?.duplicateSuspected || existing?.duplicateSuspected,
+    freeChecksRevoked: ledger?.freeChecksRevoked || existing?.freeChecksRevoked,
+    freeChecksRevokedAt: ledger?.freeChecksRevokedAt || existing?.freeChecksRevokedAt,
+    freeChecksRevokedReason: ledger?.freeChecksRevokedReason || existing?.freeChecksRevokedReason,
+    adminAwardedChecks: ledger?.adminAwardedChecks ?? existing?.adminAwardedChecks,
+    freeBalanceUpdatedAt: ledger?.freeBalanceUpdatedAt || existing?.freeBalanceUpdatedAt,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   };
@@ -1384,8 +1678,14 @@ export function upsertLoginUser(profile: {
 
     const emailKey = normalizeEmailForIdentity(existing.email || profile.email);
     const ledger = emailKey ? db.emailFreeLedger?.[emailKey] : undefined;
-    if (ledger && existing.freeChecksRemaining > ledger.freeChecksRemaining) {
-      existing.freeChecksRemaining = ledger.freeChecksRemaining;
+    if (ledger) {
+      if (ledger.freeChecksRevoked && (!existing.freeBalanceUpdatedAt || (Date.parse(ledger.freeBalanceUpdatedAt || '') || 0) >= (Date.parse(existing.freeBalanceUpdatedAt || '') || 0))) {
+        existing.freeChecksRevoked = true;
+        existing.freeChecksRemaining = 0;
+        existing.duplicateSuspected = Boolean(ledger.duplicateSuspected || existing.duplicateSuspected);
+      } else if (!hasAdminManagedFreeBalance(existing) && !hasAdminManagedFreeBalance(ledger) && existing.freeChecksRemaining > ledger.freeChecksRemaining) {
+        existing.freeChecksRemaining = ledger.freeChecksRemaining;
+      }
     }
     syncEmailFreeLedgerForUser(existing);
 
@@ -1399,7 +1699,11 @@ export function upsertLoginUser(profile: {
   const emailKey = normalizeEmailForIdentity(profile.email);
   const priorLedger = emailKey ? db.emailFreeLedger?.[emailKey] : undefined;
   const startingFreeChecks = priorLedger
-    ? Math.max(0, Math.min(FREE_CHECKS_ALLOWANCE, priorLedger.freeChecksRemaining))
+    ? priorLedger.freeChecksRevoked
+      ? 0
+      : hasAdminManagedFreeBalance(priorLedger)
+      ? Math.max(0, priorLedger.freeChecksRemaining)
+      : Math.max(0, Math.min(FREE_CHECKS_ALLOWANCE, priorLedger.freeChecksRemaining))
     : FREE_CHECKS_ALLOWANCE;
 
   const created: UserRecord = {
@@ -1413,6 +1717,12 @@ export function upsertLoginUser(profile: {
     paidChecksRemaining: 0,
     totalChecksUsed: priorLedger?.totalChecksUsed || 0,
     creditedRefs: [],
+    duplicateSuspected: priorLedger?.duplicateSuspected,
+    freeChecksRevoked: priorLedger?.freeChecksRevoked,
+    freeChecksRevokedAt: priorLedger?.freeChecksRevokedAt,
+    freeChecksRevokedReason: priorLedger?.freeChecksRevokedReason,
+    adminAwardedChecks: priorLedger?.adminAwardedChecks,
+    freeBalanceUpdatedAt: priorLedger?.freeBalanceUpdatedAt,
     createdAt: priorLedger?.claimedAt || now,
     updatedAt: now,
   };
@@ -1466,6 +1776,9 @@ export function consumeCheckCredit(
   if (!user) {
     return { ok: false, remaining: 0 };
   }
+  if (user.blocked) {
+    return { ok: false, remaining: 0 };
+  }
 
   const emailKey = !user.isGuest ? normalizeEmailForIdentity(user.email) : '';
 
@@ -1506,6 +1819,121 @@ export function consumeCheckCredit(
   });
 
   return { ok: true, user };
+}
+
+export function setUserBlockedStatus(
+  sub: string,
+  blocked: boolean,
+  reason?: string,
+  adminEmail?: string
+): { ok: true; user: UserRecord } | { ok: false; error: string; status: number } {
+  const user = getUserBySub(sub);
+  if (!user) {
+    return { ok: false, error: 'User account not found.', status: 404 };
+  }
+  if (!user.isGuest && isAdminEmail(user.email)) {
+    return { ok: false, error: 'The System Administrator account cannot be blocked.', status: 400 };
+  }
+
+  const now = new Date().toISOString();
+  user.blocked = Boolean(blocked);
+  if (blocked) {
+    user.blockedAt = now;
+    user.blockedBy = adminEmail || ADMIN_EMAIL;
+    user.blockedReason = reason?.trim() || 'Blocked by Administrator';
+  } else {
+    user.blockedAt = undefined;
+    user.blockedBy = undefined;
+    user.blockedReason = undefined;
+  }
+  user.updatedAt = now;
+
+  void schedulePersist((d) => {
+    d.users.add(user.sub);
+  });
+  return { ok: true, user };
+}
+
+export function revokeUserFreeChecks(
+  sub: string,
+  options?: {
+    duplicateSuspected?: boolean;
+    reason?: string;
+    adminEmail?: string;
+  }
+): { ok: true; user: UserRecord } | { ok: false; error: string; status: number } {
+  const user = getUserBySub(sub);
+  if (!user) {
+    return { ok: false, error: 'User account not found.', status: 404 };
+  }
+  if (!user.isGuest && isAdminEmail(user.email)) {
+    return { ok: false, error: 'Cannot revoke checks on Administrator account.', status: 400 };
+  }
+
+  const now = new Date().toISOString();
+  const duplicateSuspected = options?.duplicateSuspected ?? true;
+  const reason =
+    options?.reason?.trim() ||
+    'Duplicate account suspected — 10 free checks removed by Administrator';
+
+  user.freeChecksRemaining = 0;
+  user.freeChecksRevoked = true;
+  user.freeChecksRevokedAt = now;
+  user.freeChecksRevokedReason = reason;
+  user.duplicateSuspected = duplicateSuspected;
+  user.freeBalanceUpdatedAt = now;
+  user.updatedAt = now;
+
+  const emailKey = !user.isGuest ? normalizeEmailForIdentity(user.email) : '';
+  syncEmailFreeLedgerForUser(user);
+
+  void schedulePersist((d) => {
+    d.users.add(user.sub);
+    if (emailKey) d.emailLedgerKeys.add(emailKey);
+  });
+  return { ok: true, user };
+}
+
+export function awardUserFreeChecks(
+  sub: string,
+  count: number,
+  mode: 'add' | 'set' = 'add',
+  adminEmail?: string
+): { ok: true; user: UserRecord; freeChecksRemaining: number } | { ok: false; error: string; status: number } {
+  const user = getUserBySub(sub);
+  if (!user) {
+    return { ok: false, error: 'User account not found.', status: 404 };
+  }
+
+  const cleanCount = Math.floor(Number(count));
+  if (!Number.isFinite(cleanCount) || cleanCount < 0 || cleanCount > 10000 || (mode === 'add' && cleanCount < 1)) {
+    return { ok: false, error: 'Enter a valid number of free checks to award (1 – 10,000).', status: 400 };
+  }
+
+  const now = new Date().toISOString();
+  const prevFree = Math.max(0, user.freeChecksRemaining || 0);
+  const nextFree = mode === 'set' ? cleanCount : prevFree + cleanCount;
+  const deltaAdded = mode === 'set' ? Math.max(0, nextFree - prevFree) : cleanCount;
+
+  user.freeChecksRemaining = nextFree;
+  user.freeChecksRevoked = false;
+  user.freeChecksRevokedAt = undefined;
+  user.freeChecksRevokedReason = undefined;
+  user.adminAwardedChecks = Math.max(0, user.adminAwardedChecks || 0) + deltaAdded;
+  user.freeBalanceUpdatedAt = now;
+  user.updatedAt = now;
+  if (adminEmail) {
+    // keep updatedAt bumped
+  }
+
+  const emailKey = !user.isGuest ? normalizeEmailForIdentity(user.email) : '';
+  syncEmailFreeLedgerForUser(user);
+
+  void schedulePersist((d) => {
+    d.users.add(user.sub);
+    if (emailKey) d.emailLedgerKeys.add(emailKey);
+  });
+  return { ok: true, user, freeChecksRemaining: user.freeChecksRemaining };
 }
 
 export function createPendingTransaction(
@@ -2547,19 +2975,74 @@ export function getAdminOverviewData() {
   const deletedEventSet = new Set(db.deletedEventIds || []);
   const deletedActivitySet = new Set(db.deletedActivityKeys || []);
 
+  const ipBySub = new Map<string, string>();
+  const ipByEmail = new Map<string, string>();
+  const emailsByIp = new Map<string, Set<string>>();
+
+  const recordIpLink = (ip?: string, sub?: string, email?: string) => {
+    const cleanIp = (ip || '').trim();
+    if (!cleanIp || cleanIp === 'unknown' || cleanIp === '::1' || cleanIp === '127.0.0.1') return;
+    if (sub && !ipBySub.has(sub)) ipBySub.set(sub, cleanIp);
+    const normEmail = normalizeEmailForIdentity(email) || (email || '').trim().toLowerCase();
+    if (normEmail && !normEmail.endsWith('@user.local')) {
+      if (!ipByEmail.has(normEmail)) ipByEmail.set(normEmail, cleanIp);
+      const set = emailsByIp.get(cleanIp) || new Set<string>();
+      set.add(normEmail);
+      emailsByIp.set(cleanIp, set);
+    }
+  };
+
+  for (const v of Object.values(db.visitors).sort(
+    (a, b) => Date.parse(b.lastSeenAt || '') - Date.parse(a.lastSeenAt || '')
+  )) {
+    recordIpLink(v.ip, v.userSub, v.email);
+  }
+  for (const ev of db.systemEvents) {
+    recordIpLink(ev.ip, ev.userSub, ev.email);
+  }
+
   const users = Object.values(db.users)
-    .map((u) => ({
-      sub: u.sub,
-      email: u.email,
-      name: u.name,
-      picture: u.picture,
-      isGuest: Boolean(u.isGuest),
-      freeChecksRemaining: u.freeChecksRemaining,
-      paidChecksRemaining: u.paidChecksRemaining,
-      totalChecksUsed: u.totalChecksUsed,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-    }))
+    .map((u) => {
+      const normEmail = normalizeEmailForIdentity(u.email) || (u.email || '').trim().toLowerCase();
+      let lastIp = ipBySub.get(u.sub);
+      if (!lastIp && Array.isArray(u.linkedSubs)) {
+        for (const ls of u.linkedSubs) {
+          if (ipBySub.get(ls)) {
+            lastIp = ipBySub.get(ls);
+            break;
+          }
+        }
+      }
+      if (!lastIp && normEmail) {
+        lastIp = ipByEmail.get(normEmail);
+      }
+      const sharedIpEmails =
+        lastIp && emailsByIp.has(lastIp)
+          ? Array.from(emailsByIp.get(lastIp)!).filter((e) => e !== normEmail)
+          : [];
+
+      return {
+        sub: u.sub,
+        email: u.email,
+        name: u.name,
+        picture: u.picture,
+        isGuest: Boolean(u.isGuest),
+        freeChecksRemaining: u.freeChecksRemaining,
+        paidChecksRemaining: u.paidChecksRemaining,
+        totalChecksUsed: u.totalChecksUsed,
+        blocked: Boolean(u.blocked),
+        blockedAt: u.blockedAt,
+        blockedReason: u.blockedReason,
+        duplicateSuspected: Boolean(u.duplicateSuspected),
+        freeChecksRevoked: Boolean(u.freeChecksRevoked),
+        freeChecksRevokedReason: u.freeChecksRevokedReason,
+        adminAwardedChecks: u.adminAwardedChecks || 0,
+        lastIp,
+        sharedIpEmails,
+        createdAt: u.createdAt,
+        updatedAt: u.updatedAt,
+      };
+    })
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
   const visitorsByKey = new Map<string, VisitorRecord>();

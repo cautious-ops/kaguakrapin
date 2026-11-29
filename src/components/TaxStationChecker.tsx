@@ -29,6 +29,7 @@ import {
   checkTaxStation,
   KraAuthRequiredError,
   KraPaymentRequiredError,
+  KraBlockedError,
 } from '../services/kraApi';
 import { updateTaxStationLiveStatus } from '../services/authAndBilling';
 import { BrandWatermark } from './BrandWatermark';
@@ -37,6 +38,7 @@ import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import type { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface TaxStationCheckerProps {
   apiSettings: ApiSettings;
@@ -173,6 +175,17 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
           : data.Message,
       });
     } catch (err: any) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setOfferNewPin(false);
+        setError(err.message);
+        onNotify({
+          type: 'error',
+          title: 'Account Suspended',
+          message: err.message,
+        });
+        return;
+      }
+
       if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED') {
         setOfferNewPin(false);
         onRequireAuth();
@@ -628,6 +641,23 @@ export const TaxStationChecker: React.FC<TaxStationCheckerProps> = ({
                   )}
                 </div>
               </div>
+
+              {isResultValid && pinLooksValid && (
+                <SharePinButton
+                  id="share-tax-station-pin-card-btn"
+                  variant="prominent"
+                  layout="banner"
+                  data={{
+                    pin: activePin,
+                    taxStation: stationData.stationName,
+                    taxpayerType: activePin.startsWith('P') ? 'COMP' : 'KE',
+                    status: stationData.stationName
+                      ? `Station: ${stationData.stationName}`
+                      : 'Active',
+                  }}
+                  onNotify={onNotify}
+                />
+              )}
 
               {pinLooksValid && (
                 <div className="flex flex-wrap items-center gap-2">

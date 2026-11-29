@@ -15,10 +15,11 @@ import {
 } from 'lucide-react';
 import { ApiSettings, CreditsSummary, SavedPinRecord, TaxpayerType } from '../types';
 import { savePinToPocket, removePinFromPocket } from '../services/authAndBilling';
-import { KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
+import { KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface PinPocketProps {
   pocket: SavedPinRecord[];
@@ -101,7 +102,11 @@ export const PinPocket: React.FC<PinPocketProps> = ({
           : 'KRA PIN saved to your account pocket.',
       });
     } catch (err: any) {
-      if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED' || err?.status === 401) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        const msg = err.message || 'Your account has been suspended by the administrator.';
+        setError(msg);
+        onNotify({ type: 'error', title: 'Account Suspended', message: msg });
+      } else if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED' || err?.status === 401) {
         onRequireAuth();
       } else if (
         err instanceof KraPaymentRequiredError ||
@@ -321,6 +326,21 @@ export const PinPocket: React.FC<PinPocketProps> = ({
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Verify</span>
                   </button>
+
+                  <SharePinButton
+                    variant="prominent"
+                    label="Share"
+                    data={{
+                      pin: item.pin,
+                      taxpayerName: item.name,
+                      idNumber: item.idNumber,
+                      taxpayerType: item.taxpayerType,
+                      status: item.status,
+                      obligations: item.obligations,
+                      verifiedAt: item.savedAt,
+                    }}
+                    onNotify={onNotify}
+                  />
 
                   {onOrderServices && (
                     <button

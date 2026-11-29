@@ -150,9 +150,15 @@ export const KraServicesShowcase: React.FC<KraServicesShowcaseProps> = ({
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>Mwash Cyber KRA e-Services Desk</span>
               </div>
-              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                {compact ? 'Need Help With KRA Services?' : 'All Mwash Cyber KRA Services'}
-              </h2>
+              {compact ? (
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                  Need Help With KRA Services?
+                </h2>
+              ) : (
+                <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                  All Mwash Cyber KRA Services
+                </h1>
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Fast, reliable KRA PIN email change, certificate reprint, nil &amp; P9 returns, TCC, waivers &amp; eTIMS assistance — forward your PIN &amp; order directly on WhatsApp.
               </p>

@@ -14,6 +14,7 @@
     />
     <meta
       name="robots"
+      id="kra-robots-meta"
       content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
     />
     <meta name="googlebot" content="index, follow" />
@@ -22,6 +23,7 @@
     <meta name="geo.region" content="KE" />
     <meta name="geo.placename" content="Kenya" />
     <link rel="canonical" id="kra-canonical-link" href="https://krachecker.mwashcyber.co.ke/" />
+    <link rel="sitemap" type="application/xml" title="Sitemap" href="/sitemap.xml" />
 
     <meta name="theme-color" content="#F6821F" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -30,12 +32,6 @@
     <meta name="apple-mobile-web-app-title" content="KRA PIN Checker" />
 
     <!-- Fast-load versioned favicons & touch icons -->
-    <link
-      rel="preload"
-      as="image"
-      href="/assets/aistudio/WhatsApp_Image_2026-11-23_at_22.37.36_0bfa32ff.jpeg"
-      fetchpriority="high"
-    />
     <link
       rel="icon"
       type="image/png"
@@ -71,7 +67,7 @@
     />
     <meta
       property="og:image"
-      content="https://krachecker.mwashcyber.co.ke/assets/aistudio/WhatsApp_Image_2026-11-23_at_22.37.36_0bfa32ff.jpeg"
+      content="https://krachecker.mwashcyber.co.ke/kra-icon-512-v2.png"
     />
     <meta property="og:image:alt" content="KRA PIN Checker by Mwash Cyber" />
 
@@ -84,7 +80,7 @@
     />
     <meta
       name="twitter:image"
-      content="https://krachecker.mwashcyber.co.ke/assets/aistudio/WhatsApp_Image_2026-11-23_at_22.37.36_0bfa32ff.jpeg"
+      content="https://krachecker.mwashcyber.co.ke/kra-icon-512-v2.png"
     />
 
     <!-- Schema.org Structured Data (JSON-LD) -->
@@ -92,6 +88,11 @@
       {
         "@context": "https://schema.org",
         "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "KRA PIN Checker",
+            "url": "https://krachecker.mwashcyber.co.ke/"
+          },
           {
             "@type": "WebApplication",
             "name": "KRA PIN Checker",
@@ -127,7 +128,7 @@
               "@type": "Organization",
               "name": "Mwash Cyber",
               "url": "https://krachecker.mwashcyber.co.ke/",
-              "logo": "https://krachecker.mwashcyber.co.ke/assets/aistudio/WhatsApp_Image_2026-11-23_at_22.37.36_0bfa32ff.jpeg"
+              "logo": "https://krachecker.mwashcyber.co.ke/kra-icon-512-v2.png"
             }
           },
           {
@@ -181,6 +182,12 @@
           if (isDark) {
             document.documentElement.classList.add('dark');
           }
+          var isStandalone =
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+            Boolean(window.navigator && window.navigator.standalone);
+          if (isStandalone) {
+            document.documentElement.classList.add('kra-standalone-splash');
+          }
         } catch (e) {}
         window.__kraSplashStart = Date.now();
       })();
@@ -188,10 +195,10 @@
 
     <style>
       #kra-launch-splash {
+        display: none;
         position: fixed;
         inset: 0;
         z-index: 9999;
-        display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
@@ -203,6 +210,14 @@
         color: #0f172a;
         font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      #kra-launch-splash {
+        display: none;
+      }
+
+      html.kra-standalone-splash #kra-launch-splash {
+        display: flex;
       }
 
       html.dark #kra-launch-splash {
@@ -461,14 +476,40 @@
           }, 120);
         };
 
-        // Safety cap so slow connections never stall launch
+        // Safety cap so installed PWAs never stall launch
         setTimeout(function () {
           if (window.__dismissKraLaunchSplash) window.__dismissKraLaunchSplash();
-        }, 2200);
+        }, 1400);
       })();
     </script>
 
-    <div id="root"></div>
+    <div id="root">
+      <div style="max-width:72rem;margin:0 auto;padding:24px 16px;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;color:#0f172a;">
+        <header style="padding-bottom:16px;border-bottom:1px solid #e2e8f0;margin-bottom:24px;">
+          <a href="/" style="font-weight:800;font-size:18px;color:#0f172a;text-decoration:none;">KRA PIN Checker by Mwash Cyber</a>
+        </header>
+        <main>
+          <h1 style="font-size:24px;font-weight:800;margin:0 0 8px;">KRA PIN Checker – Retrieve &amp; Verify KRA PIN by National ID in Kenya</h1>
+          <p style="font-size:14px;color:#475569;margin:0 0 16px;">
+            Instantly check your KRA PIN using your Kenyan National ID, Alien ID, Passport, or Business Registration Number, verify PIN status, inspect iTax tax obligations (PAYE, VAT, Income Tax, TOT), check your KRA Tax Service Office, or run bulk Excel KRA lookups online.
+          </p>
+          <nav aria-label="Primary KRA Tools" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:24px;font-size:13px;font-weight:700;">
+            <a href="/" style="color:#c2410c;">ID to KRA PIN Lookup</a>
+            <a href="/verify-pin" style="color:#c2410c;">Verify KRA PIN Status</a>
+            <a href="/tax-obligations" style="color:#c2410c;">Check Tax Obligations (PAYE &amp; VAT)</a>
+            <a href="/bulk-checker" style="color:#c2410c;">Bulk KRA PIN Checker</a>
+            <a href="/kra-services" style="color:#c2410c;">Mwash Cyber KRA Services</a>
+            <a href="/sitemap" style="color:#c2410c;">Sitemap</a>
+          </nav>
+          <section>
+            <h2 style="font-size:16px;font-weight:700;margin:0 0 8px;">How KRA PIN Verification Works</h2>
+            <p style="font-size:13px;color:#475569;margin:0 0 12px;">
+              Select Kenyan Resident, Non-Resident, or Company, enter your ID or 11-character KRA PIN, and verify directly against the Kenya Revenue Authority iTax gateway. Sign in for 10 free checks or top up from KSh 20 via Paystack M-Pesa.
+            </p>
+          </section>
+        </main>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
 
     <!-- Load AdSense only after initial page load so it never slows startup -->

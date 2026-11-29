@@ -21,7 +21,7 @@ import {
   CreditsSummary,
   BulkPricingTier,
 } from '../types';
-import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
+import { lookupIdToPin, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { DEFAULT_BULK_TIERS } from '../services/authAndBilling';
 import { exportBulkToCsv } from '../utils/exportUtils';
 import { KraBrandLoader } from './KraBrandLoader';
@@ -164,6 +164,11 @@ export const BulkProcessor: React.FC<BulkProcessorProps> = ({
           });
         }
       } catch (err: any) {
+        if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+          setNotice(err.message);
+          onNotify({ type: 'error', title: 'Account Suspended', message: err.message });
+          break;
+        }
         if (err instanceof KraAuthRequiredError) {
           setNotice(err.message);
           onRequireAuth();
@@ -308,10 +313,10 @@ export const BulkProcessor: React.FC<BulkProcessorProps> = ({
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-xs border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Layers className="w-5 h-5 text-[#F6821F]" />
               <span>Bulk ID to KRA PIN Processor</span>
-            </h2>
+            </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Verify up to 1,000 IDs at once — view full results inline or export directly to CSV.
             </p>

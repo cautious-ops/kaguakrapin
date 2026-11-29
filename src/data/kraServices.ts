@@ -1,12 +1,8 @@
-import type { TaxpayerType } from '../types';
-
-export const MWASH_SERVICES_URL = 'https://kraservices.mwashcyber.co.ke';
-export const WHATSAPP_NUMBER = '254707637143';
-
 export interface KraServiceItem {
   id: string;
-  shortLabel: string;
   title: string;
+  shortLabel: string;
+  description: string;
   category:
     | 'KRA PIN & Registration'
     | 'KRA Returns & Filing'
@@ -14,7 +10,6 @@ export interface KraServiceItem {
     | 'Business & Compliance';
   price: string;
   priceAmount: number;
-  description: string;
   url: string;
   quickAfterVerify?: boolean;
 }
@@ -23,198 +18,172 @@ export interface VerifiedOrderContext {
   pin: string;
   taxpayerName?: string;
   idNumber?: string;
-  taxpayerType?: TaxpayerType;
+  taxpayerType?: string;
   status?: string;
   obligations?: string[];
 }
 
+export type KraServiceOrderSource =
+  | 'post_verify'
+  | 'services_portal'
+  | 'invalid_pin_prompt';
+
+export const MWASH_SERVICES_URL = 'https://kraservices.mwashcyber.co.ke';
+export const WHATSAPP_NUMBER = '254707637143';
+
+export const NEW_KRA_PIN_SERVICE: KraServiceItem = {
+  id: 'kra-new-pin-registration',
+  title: 'New KRA PIN Registration (Individual / Company)',
+  shortLabel: 'New KRA PIN',
+  description:
+    'Register a brand-new Individual or Company KRA PIN on iTax when your ID or PIN is invalid or not yet registered.',
+  category: 'KRA PIN & Registration',
+  price: 'KES 200',
+  priceAmount: 200,
+  url: `${MWASH_SERVICES_URL}/services/kra-pin-registration`,
+  quickAfterVerify: false,
+};
+
 export const MWASH_KRA_SERVICES: KraServiceItem[] = [
   {
     id: 'kra-email-change',
+    title: 'KRA PIN Email Change',
     shortLabel: 'KRA Email Change',
-    title: 'KRA PIN Email Change & iTax Update',
-    category: 'KRA PIN & Registration',
-    price: 'KES 300',
-    priceAmount: 300,
     description:
-      'Update a lost, locked, or old email address linked to your KRA iTax profile so you can reset passwords and receive OTPs.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+      'Update or recover the registered email address linked to your KRA iTax profile fast so you can receive OTPs and password resets.',
+    category: 'KRA PIN & Registration',
+    price: 'KES 100',
+    priceAmount: 100,
+    url: `${MWASH_SERVICES_URL}/services/kra-email-change`,
     quickAfterVerify: true,
   },
   {
     id: 'kra-pin-reprint',
+    title: 'Reprint KRA PIN Certificate',
     shortLabel: 'Reprint Certificate',
-    title: 'KRA PIN Certificate Reprint (PDF)',
-    category: 'KRA PIN & Registration',
-    price: 'KES 150',
-    priceAmount: 150,
     description:
-      'Download and send an official replacement PDF copy of your KRA PIN Certificate ready for employment, banking, or tenders.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+      'Get an official PDF reprint of your KRA PIN Certificate ready for employment, banking, HELB, or tender submissions.',
+    category: 'KRA PIN & Registration',
+    price: 'KES 100',
+    priceAmount: 100,
+    url: `${MWASH_SERVICES_URL}/services/kra-pin-reprint`,
     quickAfterVerify: true,
   },
   {
     id: 'kra-nil-returns',
+    title: 'KRA Nil Returns Filing',
     shortLabel: 'Nil Returns',
-    title: 'KRA Nil Tax Returns Filing',
-    category: 'KRA Returns & Filing',
-    price: 'KES 150',
-    priceAmount: 150,
     description:
-      'Fast iTax Nil Return filing for individuals, students, or non-trading businesses with official acknowledgement receipt.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+      'File annual KRA Nil Income Tax returns accurately on iTax and receive your official filing acknowledgment receipt.',
+    category: 'KRA Returns & Filing',
+    price: 'KES 100',
+    priceAmount: 100,
+    url: `${MWASH_SERVICES_URL}/services/kra-nil-returns`,
     quickAfterVerify: true,
   },
   {
     id: 'kra-p9-returns',
-    shortLabel: 'P9 / Employed Returns',
-    title: 'Employed Income Tax Returns (P9 Form)',
-    category: 'KRA Returns & Filing',
-    price: 'KES 300',
-    priceAmount: 300,
+    title: 'KRA Employment Returns (P9 Form)',
+    shortLabel: 'P9 Returns',
     description:
-      'Accurate PAYE & Income Tax return filing using your P9 form, including NHIF/SHIF and mortgage relief claims.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+      'Professional iTax employment income tax return filing using your P9 form, including relief calculations and acknowledgment receipt.',
+    category: 'KRA Returns & Filing',
+    price: 'KES 200',
+    priceAmount: 200,
+    url: `${MWASH_SERVICES_URL}/services/kra-p9-returns`,
     quickAfterVerify: true,
   },
   {
     id: 'kra-tcc',
-    shortLabel: 'Tax Compliance (TCC)',
     title: 'Tax Compliance Certificate (TCC)',
+    shortLabel: 'TCC Certificate',
+    description:
+      'Apply and obtain your official KRA Tax Compliance Certificate (TCC) for job applications, tenders, and licensing.',
     category: 'KRA Compliance',
-    price: 'KES 500',
-    priceAmount: 500,
-    description:
-      'Apply for and retrieve your KRA Tax Compliance Certificate after confirming all filing obligations are up to date.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+    price: 'KES 100',
+    priceAmount: 100,
+    url: `${MWASH_SERVICES_URL}/services/kra-tcc`,
     quickAfterVerify: true,
   },
   {
-    id: 'kra-pin-retrieval',
-    shortLabel: 'PIN & iTax Password',
-    title: 'KRA PIN Retrieval & iTax Password Reset',
-    category: 'KRA PIN & Registration',
-    price: 'KES 250',
-    priceAmount: 250,
+    id: 'kra-vat-monthly',
+    title: 'Monthly VAT & PAYE Returns',
+    shortLabel: 'VAT / PAYE Filing',
     description:
-      'Recover forgotten KRA PIN login access and restore full control of your iTax portal account.',
-    url: `${MWASH_SERVICES_URL}/#services`,
-    quickAfterVerify: true,
-  },
-  {
-    id: 'kra-pin-new',
-    shortLabel: 'New KRA PIN Reg',
-    title: 'New KRA PIN Registration (Individual / Company)',
-    category: 'KRA PIN & Registration',
-    price: 'KES 300',
-    priceAmount: 300,
-    description:
-      'Register a brand-new Kenyan citizen, non-resident, or company/organization KRA PIN with iTax activation.',
-    url: `${MWASH_SERVICES_URL}/#services`,
-    quickAfterVerify: true,
-  },
-  {
-    id: 'kra-obligations-update',
-    shortLabel: 'Amend Obligations',
-    title: 'Add / Remove Tax Obligations (VAT, PAYE, TOT, MRI)',
-    category: 'KRA Compliance',
-    price: 'KES 500',
-    priceAmount: 500,
-    description:
-      'Update tax obligations such as Turnover Tax (TOT), Monthly Rental Income (MRI), PAYE, or VAT on iTax.',
-    url: `${MWASH_SERVICES_URL}/#services`,
-    quickAfterVerify: true,
-  },
-  {
-    id: 'kra-nil-monthly-vat',
-    shortLabel: 'VAT / PAYE / TOT Filing',
-    title: 'Monthly VAT, PAYE & Turnover Tax Returns',
+      'Timely monthly KRA VAT, PAYE, and Turnover Tax (TOT) return preparation and iTax filing for businesses and employers.',
     category: 'KRA Returns & Filing',
-    price: 'KES 400',
-    priceAmount: 400,
-    description:
-      'Timely monthly iTax filing for VAT, PAYE, Turnover Tax (TOT), and Rental Income (MRI) to prevent penalties.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+    price: 'KES 500',
+    priceAmount: 500,
+    url: `${MWASH_SERVICES_URL}/services/kra-monthly-returns`,
     quickAfterVerify: false,
   },
   {
-    id: 'kra-penalty-waiver',
-    shortLabel: 'Waiver / Amnesty',
-    title: 'KRA Penalty Waiver & Tax Ledger Reconciliation',
+    id: 'kra-waiver',
+    title: 'KRA Penalty Waiver & Amnesty',
+    shortLabel: 'Penalty Waiver',
+    description:
+      'Prepare and submit KRA late filing penalty waiver applications and tax amnesty requests via iTax.',
     category: 'KRA Compliance',
-    price: 'KES 600',
-    priceAmount: 600,
-    description:
-      'Review KRA iTax ledger arrears, draft waiver applications, and clear pending return compliance blockers.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+    price: 'KES 500',
+    priceAmount: 500,
+    url: `${MWASH_SERVICES_URL}/services/kra-waiver`,
     quickAfterVerify: false,
   },
   {
-    id: 'kra-etims-setup',
-    shortLabel: 'eTIMS Onboarding',
-    title: 'KRA eTIMS Registration & Invoice Setup',
+    id: 'kra-etims',
+    title: 'KRA eTIMS Onboarding & Setup',
+    shortLabel: 'eTIMS Setup',
+    description:
+      'Full registration and setup on KRA eTIMS for businesses, sole proprietors, and professionals to issue compliant tax invoices.',
     category: 'Business & Compliance',
     price: 'KES 1,000',
     priceAmount: 1000,
-    description:
-      'Complete eTIMS taxpayer onboarding, branch setup, and eTIMS Lite / OSCU guidance for Kenyan businesses.',
-    url: `${MWASH_SERVICES_URL}/#services`,
+    url: `${MWASH_SERVICES_URL}/services/kra-etims`,
     quickAfterVerify: false,
   },
-  {
-    id: 'business-cr12-search',
-    shortLabel: 'CR12 / Business Reg',
-    title: 'eCitizen CR12, Business Name & Company Registration',
-    category: 'Business & Compliance',
-    price: 'KES 800',
-    priceAmount: 800,
-    description:
-      'Official BRS business name search, company registration, and CR12 retrieval alongside KRA PIN registration.',
-    url: `${MWASH_SERVICES_URL}/#services`,
-    quickAfterVerify: false,
-  },
+  NEW_KRA_PIN_SERVICE,
 ];
 
 export function buildWhatsAppOrderUrl(
   services: KraServiceItem | KraServiceItem[],
   context?: VerifiedOrderContext | null,
-  note?: string
+  customNote?: string
 ): string {
   const list = Array.isArray(services) ? services : [services];
-  const lines: string[] = ['Hello Mwash Cyber, I would like to order KRA e-Services:'];
+  const lines: string[] = [
+    'Hello Mwash Cyber, I would like to order the following KRA service(s):',
+  ];
 
   if (list.length > 0) {
     lines.push('');
-    lines.push('*Selected Service(s):*');
-    let total = 0;
-    for (const svc of list) {
-      lines.push(`- ${svc.title} (${svc.price})`);
-      total += svc.priceAmount || 0;
-    }
-    if (total > 0) {
-      lines.push(`*Estimated Total:* KES ${total.toLocaleString()}`);
+    list.forEach((svc, idx) => {
+      lines.push(`${idx + 1}. ${svc.title} (${svc.price})`);
+    });
+    const total = list.reduce((sum, item) => sum + (item.priceAmount || 0), 0);
+    if (list.length > 1 && total > 0) {
+      lines.push(`Estimated Total: KES ${total.toLocaleString()}`);
     }
   } else {
-    lines.push('');
-    lines.push('I need assistance with a KRA service on iTax.');
+    lines.push('- General KRA Assistance');
   }
 
-  if (context?.pin) {
+  if (context?.pin || context?.taxpayerName || context?.idNumber || context?.status) {
     lines.push('');
-    lines.push('*Verified Taxpayer Details:*');
-    lines.push(`- KRA PIN: ${context.pin}`);
-    if (context.taxpayerName) lines.push(`- Name: ${context.taxpayerName}`);
-    if (context.idNumber) lines.push(`- ID / Reg No: ${context.idNumber}`);
-    if (context.taxpayerType) lines.push(`- Category: ${context.taxpayerType}`);
-    if (context.status) lines.push(`- Status / Note: ${context.status}`);
+    lines.push('--- Taxpayer Details ---');
+    if (context.pin) lines.push(`KRA PIN: ${context.pin}`);
+    if (context.taxpayerName) lines.push(`Name: ${context.taxpayerName}`);
+    if (context.idNumber) lines.push(`ID / Reg No: ${context.idNumber}`);
+    if (context.taxpayerType) lines.push(`Type: ${context.taxpayerType}`);
+    if (context.status) lines.push(`Status: ${context.status}`);
     if (context.obligations && context.obligations.length > 0) {
-      lines.push(`- Obligations: ${context.obligations.join(', ')}`);
+      lines.push(`Obligations: ${context.obligations.join(', ')}`);
     }
   }
 
-  if (note && note.trim()) {
+  const trimmedNote = customNote?.trim();
+  if (trimmedNote) {
     lines.push('');
-    lines.push(`*Additional Instructions:* ${note.trim()}`);
+    lines.push(`Notes: ${trimmedNote}`);
   }
 
   return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(lines.join('\n'))}`;

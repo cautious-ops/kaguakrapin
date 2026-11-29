@@ -28,6 +28,7 @@ import {
   checkVatExemption,
   KraAuthRequiredError,
   KraPaymentRequiredError,
+  KraBlockedError,
 } from '../services/kraApi';
 import { updateVatExemptionLiveStatus } from '../services/authAndBilling';
 import { BrandWatermark } from './BrandWatermark';
@@ -35,6 +36,7 @@ import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import type { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface VatExemptionCheckerProps {
   apiSettings: ApiSettings;
@@ -159,6 +161,16 @@ export const VatExemptionChecker: React.FC<VatExemptionCheckerProps> = ({
           : data.response_message,
       });
     } catch (err: any) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setError(err.message);
+        onNotify({
+          type: 'error',
+          title: 'Account Suspended',
+          message: err.message,
+        });
+        return;
+      }
+
       if (err instanceof KraAuthRequiredError || err?.code === 'AUTH_REQUIRED') {
         onRequireAuth();
         onNotify({
@@ -579,6 +591,22 @@ export const VatExemptionChecker: React.FC<VatExemptionCheckerProps> = ({
                   )}
                 </div>
               </div>
+
+              {isResultValid && pinLooksValid && (
+                <SharePinButton
+                  id="share-vat-exemption-pin-card-btn"
+                  variant="prominent"
+                  layout="banner"
+                  data={{
+                    pin: details.pinNo.toUpperCase(),
+                    taxpayerName: details.taxPayerName,
+                    idNumber: result.VatExemptionCertificateNo || certNo,
+                    taxpayerType: details.pinNo.toUpperCase().startsWith('P') ? 'COMP' : 'KE',
+                    status: 'VAT Exempt Approved',
+                  }}
+                  onNotify={onNotify}
+                />
+              )}
 
               {pinLooksValid && (
                 <div className="flex flex-wrap items-center gap-2">

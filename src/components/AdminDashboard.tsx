@@ -18,9 +18,15 @@ import {
   Scale,
   Clock,
   Database,
+  Ban,
+  UserCheck,
+  Gift,
+  AlertTriangle,
+  Plus,
 } from 'lucide-react';
 import {
   AdminOverviewResponse,
+  AdminUserSummary,
   ApiSettings,
   CreditsSummary,
   DatabaseTestResult,
@@ -34,6 +40,9 @@ import {
   clearAdminLogsApi,
   revokeAdminApiKey,
   deleteAdminServiceOrder,
+  adminSetUserBlocked,
+  adminRevokeUserFreeChecks,
+  adminAwardUserFreeChecks,
 } from '../services/authAndBilling';
 import {
   exportAdminVisitorsToCsv,
@@ -93,6 +102,7 @@ type AdminSubTab =
   | 'licenses'
   | 'setup';
 type CustomerFilter = 'all' | 'registered' | 'guest_paid' | 'anonymous';
+type UserAccountFilter = 'all' | 'active' | 'blocked' | 'revoked' | 'duplicates';
 type EventCategoryFilter = 'all' | 'checks' | 'orders' | 'auth' | 'payments' | 'visits';
 type ServiceOrderSourceFilter = 'all' | 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
 
@@ -171,6 +181,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [testingDb, setTestingDb] = useState<boolean>(false);
   const [dbTestResult, setDbTestResult] = useState<DatabaseTestResult | null>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [userSearch, setUserSearch] = useState<string>('');
+  const [userStatusFilter, setUserStatusFilter] = useState<UserAccountFilter>('all');
+  const [awardCustomCounts, setAwardCustomCounts] = useState<Record<string, string>>({});
+  const [moderationBusySub, setModerationBusySub] = useState<string | null>(null);
 
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -391,6 +405,145 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
     });
   }, [data?.overview.systemEvents, eventFilter, eventSearch]);
+
+  const allUsers = useMemo(() => data?.overview.users ?? [], [data?.overview.users]);
+
+  const userModerationCounts = useMemo(() => {
+    let blocked = 0;
+    let revoked = 0;
+    let duplicates = 0;
+    let active = 0;
+    for (const u of allUsers) {
+      if (u.blocked) blocked++;
+      else active++;
+      if (u.freeChecksRevoked) revoked++;
+      if (u.duplicateSuspected || (u.sharedIpEmails && u.sharedIpEmails.length > 0)) duplicates++;
+    }
+    return {
+      all: allUsers.length,
+      active,
+      blocked,
+      revoked,
+      duplicates,
+    };
+  }, [allUsers]);
+
+  const filteredUsers = useMemo(() => {
+    const query = userSearch.trim().toLowerCase();
+    return allUsers.filter((u) => {
+      if (userStatusFilter === 'active' && u.blocked) return false;
+      if (userStatusFilter === 'blocked' && !u.blocked) return false;
+      if (userStatusFilter === 'revoked' && !u.freeChecksRevoked) return false;
+      if (
+        userStatusFilter === 'duplicates' &&
+        !u.duplicateSuspected &&
+        !(u.sharedIpEmails && u.sharedIpEmails.length > 0)
+      ) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        (u.name || '').toLowerCase().includes(query) ||
+        (u.email || '').toLowerCase().includes(query) ||
+        (u.sub || '').toLowerCase().includes(query) ||
+        (u.lastIp || '').toLowerCase().includes(query) ||
+        (u.sharedIpEmails || []).some((e) => e.toLowerCase().includes(query))
+      );
+    });
+  }, [allUsers, userSearch, userStatusFilter]);
+
+  const handleToggleBlockUser = async (u: AdminUserSummary) => {
+    const nextBlocked = !u.blocked;
+    setModerationBusySub(u.sub);
+    setActionBanner(null);
+    try {
+      await adminSetUserBlocked(
+        u.sub,
+        nextBlocked,
+        nextBlocked ? 'Account blocked by administrator.' : undefined
+      );
+      const message = nextBlocked
+        ? `Blocked ${u.email}. Their access across all checking tools and billing is suspended.`
+        : `Unblocked ${u.email}. Account access restored.`;
+      setActionBanner({ type: 'success', text: message });
+      onNotify?.({
+        type: nextBlocked ? 'warning' : 'success',
+        title: nextBlocked ? 'Account Blocked' : 'Account Unblocked',
+        message,
+      });
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: err.message || 'Failed to update account block status.',
+      });
+    } finally {
+      setModerationBusySub(null);
+    }
+  };
+
+  const handleRevokeFreeChecks = async (u: AdminUserSummary) => {
+    setModerationBusySub(u.sub);
+    setActionBanner(null);
+    try {
+      await adminRevokeUserFreeChecks(u.sub, {
+        duplicateSuspected: true,
+        reason: 'Free checks removed due to suspected duplicate account.',
+      });
+      const message = `Removed the 10 free checks for ${u.email} (flagged as suspected duplicate account).`;
+      setActionBanner({ type: 'success', text: message });
+      onNotify?.({
+        type: 'warning',
+        title: '10 Free Checks Removed',
+        message,
+      });
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: err.message || 'Failed to remove free checks.',
+      });
+    } finally {
+      setModerationBusySub(null);
+    }
+  };
+
+  const handleAwardFreeChecks = async (u: AdminUserSummary, rawCount: number) => {
+    const count = Math.floor(Number(rawCount));
+    if (!Number.isFinite(count) || count < 1 || count > 10000) {
+      setActionBanner({
+        type: 'error',
+        text: 'Enter a valid number of checks to award (between 1 and 10,000).',
+      });
+      return;
+    }
+    setModerationBusySub(u.sub);
+    setActionBanner(null);
+    try {
+      const res = await adminAwardUserFreeChecks(u.sub, count, 'add');
+      setAwardCustomCounts((prev) => {
+        const next = { ...prev };
+        delete next[u.sub];
+        return next;
+      });
+      const updatedRemaining = res.freeChecksRemaining ?? u.freeChecksRemaining + count;
+      const message = `Awarded +${count} free check(s) to ${u.email}. Free balance is now ${updatedRemaining} (valid across all checking types).`;
+      setActionBanner({ type: 'success', text: message });
+      onNotify?.({
+        type: 'success',
+        title: 'Free Checks Awarded',
+        message,
+      });
+      await loadOverview(true);
+    } catch (err: any) {
+      setActionBanner({
+        type: 'error',
+        text: err.message || 'Failed to award free checks.',
+      });
+    } finally {
+      setModerationBusySub(null);
+    }
+  };
 
   const openLogsForUser = (userSub: string) => {
     setSelectedUserSubForLogs(userSub);
@@ -1612,66 +1765,287 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Users Table */}
+      {/* Users & Account Moderation Table */}
       {subTab === 'users' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          {!data?.overview.users.length ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No user accounts recorded yet.
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${userModerationCounts.all})` },
+                  { id: 'active', label: `Active (${userModerationCounts.active})` },
+                  { id: 'blocked', label: `Blocked (${userModerationCounts.blocked})` },
+                  { id: 'revoked', label: `10 Free Removed (${userModerationCounts.revoked})` },
+                  { id: 'duplicates', label: `Shared IP / Duplicate (${userModerationCounts.duplicates})` },
+                ] as { id: UserAccountFilter; label: string }[]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setUserStatusFilter(f.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    userStatusFilter === f.id
+                      ? 'bg-[#F6821F]/10 border-[#F6821F] text-[#F6821F]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
-                <tr>
-                  <th className="p-3">User</th>
-                  <th className="p-3">Email</th>
-                  <th className="p-3">Account</th>
-                  <th className="p-3">Free Left</th>
-                  <th className="p-3">Paid Left</th>
-                  <th className="p-3">Used</th>
-                  <th className="p-3">Check Logs</th>
-                  <th className="p-3">Last Active</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {data.overview.users.map((u) => {
-                  const logCount = userLogCountsBySub[u.sub] || 0;
-                  return (
-                    <tr key={u.sub} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="p-3 font-semibold text-slate-900 dark:text-white">{u.name}</td>
-                      <td className="p-3 text-slate-700 dark:text-slate-300">{u.email}</td>
-                      <td className="p-3">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            u.isGuest
-                              ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
-                              : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                          }`}
-                        >
-                          {u.isGuest ? 'Guest Pass' : 'Logged In'}
-                        </span>
-                      </td>
-                      <td className="p-3 font-mono">{u.freeChecksRemaining}</td>
-                      <td className="p-3 font-mono">{u.paidChecksRemaining}</td>
-                      <td className="p-3 font-mono font-bold">{u.totalChecksUsed}</td>
-                      <td className="p-3">
-                        <button
-                          type="button"
-                          onClick={() => openLogsForUser(u.sub)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#F6821F]/15 text-[#F6821F] font-bold text-[11px] cursor-pointer"
-                        >
-                          View Logs ({logCount})
-                        </button>
-                      </td>
-                      <td className="p-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {new Date(u.updatedAt).toLocaleString()}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
+
+            <div className="relative flex-1 min-w-[200px] md:max-w-xs">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search name, email, IP, shared account..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F6821F]/40"
+              />
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            Showing <strong className="tabular-nums">{filteredUsers.length}</strong> of{' '}
+            <strong className="tabular-nums">{allUsers.length}</strong> account(s). Free and awarded checks apply across all checking types (ID Lookup, PIN Verify, Obligations, VAT Exemption, Import Cert, Tax Station, Bulk &amp; PIN Pocket).
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {!filteredUsers.length ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                {allUsers.length
+                  ? 'No user accounts match this search or filter.'
+                  : 'No user accounts recorded yet.'}
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                  <tr>
+                    <th className="p-3">User &amp; IP Signals</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Balances &amp; Used</th>
+                    <th className="p-3">Award Free Checks</th>
+                    <th className="p-3 text-right">Moderation &amp; Logs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredUsers.map((u) => {
+                    const logCount = userLogCountsBySub[u.sub] || 0;
+                    const adminEmail = (data?.adminEmail || 'martin.mbuco@gmail.com').toLowerCase();
+                    const isProtectedAdmin = u.email.toLowerCase() === adminEmail;
+                    const isBusy = moderationBusySub === u.sub;
+                    const sharedEmails = u.sharedIpEmails || [];
+                    const customInputValue = awardCustomCounts[u.sub] ?? '';
+
+                    return (
+                      <tr
+                        key={u.sub}
+                        className={
+                          u.blocked
+                            ? 'bg-red-50/40 dark:bg-red-950/15 hover:bg-red-50/70 dark:hover:bg-red-950/25'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="p-3 align-top">
+                          <div className="font-semibold text-slate-900 dark:text-white">{u.name}</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">{u.email}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            {u.lastIp && (
+                              <span className="font-mono">IP: {u.lastIp}</span>
+                            )}
+                            <span className="tabular-nums">
+                              Active {new Date(u.updatedAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          {sharedEmails.length > 0 && (
+                            <div className="mt-1.5 inline-flex items-start gap-1 px-2 py-1 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-[11px] text-amber-800 dark:text-amber-300 max-w-[260px]">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                              <span>
+                                Shared IP with: {sharedEmails.slice(0, 2).join(', ')}
+                                {sharedEmails.length > 2 ? ` +${sharedEmails.length - 2} more` : ''}
+                              </span>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="p-3 align-top space-y-1.5">
+                          <div className="flex flex-wrap gap-1">
+                            {isProtectedAdmin ? (
+                              <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-bold whitespace-nowrap">
+                                Admin
+                              </span>
+                            ) : u.blocked ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[11px] font-bold whitespace-nowrap">
+                                <Ban className="w-3 h-3" />
+                                Blocked
+                              </span>
+                            ) : (
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${
+                                  u.isGuest
+                                    ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {u.isGuest ? 'Guest Pass' : 'Active'}
+                              </span>
+                            )}
+
+                            {u.freeChecksRevoked && (
+                              <span className="inline-flex px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-bold whitespace-nowrap">
+                                10 Free Removed
+                              </span>
+                            )}
+
+                            {u.duplicateSuspected && !u.freeChecksRevoked && (
+                              <span className="inline-flex px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-bold whitespace-nowrap">
+                                Duplicate Flag
+                              </span>
+                            )}
+                          </div>
+                          {u.blocked && u.blockedReason && (
+                            <div className="text-[11px] text-red-600 dark:text-red-400 max-w-[180px] truncate" title={u.blockedReason}>
+                              {u.blockedReason}
+                            </div>
+                          )}
+                          {u.freeChecksRevoked && u.freeChecksRevokedReason && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-300 max-w-[180px] truncate" title={u.freeChecksRevokedReason}>
+                              {u.freeChecksRevokedReason}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="p-3 align-top whitespace-nowrap">
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div>
+                              <span className="text-slate-500 dark:text-slate-400">Free: </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {u.freeChecksRemaining}
+                              </span>
+                              {(u.adminAwardedChecks ?? 0) > 0 && (
+                                <span className="ml-1 text-[10px] font-sans font-semibold text-emerald-600 dark:text-emerald-400">
+                                  (+{u.adminAwardedChecks} awarded)
+                                </span>
+                              )}
+                            </div>
+                            <div>
+                              <span className="text-slate-500 dark:text-slate-400">Paid: </span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {u.paidChecksRemaining}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 dark:text-slate-400">Used: </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {u.totalChecksUsed}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="p-3 align-top">
+                          <div className="flex flex-col gap-1.5 min-w-[205px]">
+                            <div className="flex items-center gap-1">
+                              {[5, 10, 25].map((amt) => (
+                                <button
+                                  key={amt}
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleAwardFreeChecks(u, amt)}
+                                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold tabular-nums cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                                  title={`Award +${amt} free checks`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>{amt}</span>
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={1}
+                                max={10000}
+                                value={customInputValue}
+                                onChange={(e) =>
+                                  setAwardCustomCounts((prev) => ({
+                                    ...prev,
+                                    [u.sub]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Custom"
+                                aria-label={`Custom free checks to award to ${u.email}`}
+                                className="w-20 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy || !customInputValue.trim()}
+                                onClick={() => void handleAwardFreeChecks(u, Number(customInputValue))}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                              >
+                                <Gift className="w-3 h-3" />
+                                <span>Award</span>
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="p-3 align-top text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {!isProtectedAdmin && !u.isGuest && (
+                              <button
+                                type="button"
+                                disabled={isBusy || Boolean(u.freeChecksRevoked && u.freeChecksRemaining === 0)}
+                                onClick={() => void handleRevokeFreeChecks(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300 font-bold text-[11px] cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                                title="Remove the 10 free checks for suspected duplicate account"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>{u.freeChecksRevoked ? 'Free Removed' : 'Remove 10 Free'}</span>
+                              </button>
+                            )}
+
+                            {!isProtectedAdmin && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleBlockUser(u)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold text-[11px] border cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                                  u.blocked
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300'
+                                }`}
+                              >
+                                {u.blocked ? (
+                                  <>
+                                    <UserCheck className="w-3.5 h-3.5" />
+                                    <span>Unblock</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>Block</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => openLogsForUser(u.sub)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#F6821F]/15 text-[#F6821F] font-bold text-[11px] cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                            >
+                              Logs ({logCount})
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       )}
 

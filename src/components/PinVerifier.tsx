@@ -11,13 +11,14 @@ import {
   FileCheck2,
 } from 'lucide-react';
 import { PinVerifyResult, ApiSettings, CreditsSummary, SavedPinRecord } from '../types';
-import { verifyKraPin, KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
+import { verifyKraPin, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface PinVerifierProps {
   initialPin?: string;
@@ -180,7 +181,11 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
         });
       }
     } catch (err: any) {
-      if (err instanceof KraAuthRequiredError) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setOfferNewPin(false);
+        setError(err.message);
+        onNotify({ type: 'error', title: 'Account Suspended', message: err.message });
+      } else if (err instanceof KraAuthRequiredError) {
         setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Login or Pay From KSh 20', message: err.message });
@@ -236,10 +241,10 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-xs border border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between gap-4 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <CheckCircle2 className="w-5 h-5 text-[#F6821F]" />
               <span>Verify KRA PIN &amp; Status</span>
-            </h2>
+            </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Confirm taxpayer KRA PIN status, registered name, and active obligations on iTax.
             </p>
@@ -401,6 +406,20 @@ export const PinVerifier: React.FC<PinVerifierProps> = ({
                 </button>
               </div>
             </div>
+
+            <SharePinButton
+              id="share-verified-pin-card-btn"
+              variant="prominent"
+              layout="banner"
+              data={{
+                pin: result.KRAPIN,
+                taxpayerName: result.Name,
+                taxpayerType: result.TaxpayerType,
+                status: result.StatusOfPIN || 'Active',
+                obligations: result.Obligations,
+              }}
+              onNotify={onNotify}
+            />
 
             {/* Status Card */}
             <div className="mb-4">

@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { ActivityCheckLog } from '../types';
 import { exportActivityLogsToCsv } from '../utils/exportUtils';
+import { SharePinButton } from './SharePinButton';
+import type { SmartToastItem } from './SmartToast';
 
 interface ActivityHistoryProps {
   logs: ActivityCheckLog[];
@@ -23,6 +25,7 @@ interface ActivityHistoryProps {
   isAdmin?: boolean;
   onClearLogs: () => void;
   onOpenPrivacyNotice?: () => void;
+  onNotify?: (toast: Omit<SmartToastItem, 'id'>) => void;
   highlightedLogId?: string | null;
   highlightedPin?: string | null;
 }
@@ -33,6 +36,7 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({
   isAdmin = false,
   onClearLogs,
   onOpenPrivacyNotice,
+  onNotify,
   highlightedLogId = null,
   highlightedPin = null,
 }) => {
@@ -287,12 +291,37 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({
                     </div>
                   </div>
 
-                  {/* Additional Findings Strip */}
-                  {item.obligations && item.obligations.length > 0 && (
-                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
-                      <span>
-                        Obligations: <strong className="text-emerald-700 dark:text-emerald-300">{item.obligations.join(', ')}</strong>
-                      </span>
+                  {/* Additional Findings & Share Card Strip */}
+                  {((item.obligations && item.obligations.length > 0) ||
+                    (item.success && item.pin && /^[AP]\d{9}[A-Z]$/i.test(item.pin.trim()))) && (
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      {item.obligations && item.obligations.length > 0 ? (
+                        <span>
+                          Obligations: <strong className="text-emerald-700 dark:text-emerald-300">{item.obligations.join(', ')}</strong>
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+
+                      {item.success && item.pin && /^[AP]\d{9}[A-Z]$/i.test(item.pin.trim()) && (
+                        <SharePinButton
+                          variant="prominent"
+                          label="Share"
+                          data={{
+                            pin: item.pin.trim().toUpperCase(),
+                            taxpayerName: item.taxpayerName,
+                            idNumber:
+                              item.mode === 'id' || item.mode === 'pocket'
+                                ? item.input
+                                : undefined,
+                            taxpayerType: item.taxpayerType,
+                            status: item.status || 'Active',
+                            obligations: item.obligations,
+                            verifiedAt: item.timestamp,
+                          }}
+                          onNotify={onNotify}
+                        />
+                      )}
                     </div>
                   )}
                 </div>

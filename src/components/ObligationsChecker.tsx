@@ -10,13 +10,14 @@ import {
   Building2,
 } from 'lucide-react';
 import { PinVerifyResult, ApiSettings, CreditsSummary, SavedPinRecord } from '../types';
-import { checkKraObligations, KraAuthRequiredError, KraPaymentRequiredError } from '../services/kraApi';
+import { checkKraObligations, KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { BrandWatermark } from './BrandWatermark';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
 import { VerifiedOrderContext } from '../data/kraServices';
+import { SharePinButton } from './SharePinButton';
 
 interface ObligationsCheckerProps {
   initialPin?: string;
@@ -188,7 +189,11 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
         });
       }
     } catch (err: any) {
-      if (err instanceof KraAuthRequiredError) {
+      if (err instanceof KraBlockedError || err?.code === 'USER_BLOCKED' || err?.status === 403) {
+        setOfferNewPin(false);
+        setError(err.message);
+        onNotify({ type: 'error', title: 'Account Suspended', message: err.message });
+      } else if (err instanceof KraAuthRequiredError) {
         setOfferNewPin(false);
         setError(err.message);
         onNotify({ type: 'warning', title: 'Login or Pay From KSh 20', message: err.message });
@@ -243,10 +248,10 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 shadow-xs border border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <FileCheck2 className="w-5 h-5 text-[#F6821F]" />
               <span>Check Taxpayer Obligations</span>
-            </h2>
+            </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Inspect active iTax tax obligations (PAYE, VAT, Income Tax, TOT, WHT) for any KRA PIN.
             </p>
@@ -375,7 +380,7 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleCopy(result.KRAPIN)}
@@ -396,6 +401,20 @@ export const ObligationsChecker: React.FC<ObligationsCheckerProps> = ({
                 </button>
               </div>
             </div>
+
+            <SharePinButton
+              id="share-obligations-pin-card-btn"
+              variant="prominent"
+              layout="banner"
+              data={{
+                pin: result.KRAPIN,
+                taxpayerName: result.Name,
+                taxpayerType: result.TaxpayerType,
+                status: result.StatusOfPIN || 'Active',
+                obligations: result.Obligations,
+              }}
+              onNotify={onNotify}
+            />
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">

@@ -23,6 +23,9 @@ export interface CreditsSummary {
   freeAllowance: number;
   isGuest?: boolean;
   isUnlimited?: boolean;
+  freeChecksRevoked?: boolean;
+  duplicateSuspected?: boolean;
+  blocked?: boolean;
 }
 
 export interface AuthUser {
@@ -149,6 +152,15 @@ export interface AdminUserSummary {
   freeChecksRemaining: number;
   paidChecksRemaining: number;
   totalChecksUsed: number;
+  blocked?: boolean;
+  blockedAt?: string;
+  blockedReason?: string;
+  duplicateSuspected?: boolean;
+  freeChecksRevoked?: boolean;
+  freeChecksRevokedReason?: string;
+  adminAwardedChecks?: number;
+  lastIp?: string;
+  sharedIpEmails?: string[];
   createdAt: string;
   updatedAt: string;
 }

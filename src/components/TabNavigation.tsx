@@ -25,6 +25,7 @@ export type ActiveTab =
   | 'pocket'
   | 'history'
   | 'services'
+  | 'sitemap'
   | 'settings'
   | 'admin';
 
