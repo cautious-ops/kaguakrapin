@@ -17,12 +17,10 @@ import {
 import {
   MWASH_KRA_SERVICES,
   WHATSAPP_NUMBER,
-  KraServiceItem,
-  VerifiedOrderContext,
   buildWhatsAppOrderUrl,
-} from '../data/kraServices';
+} from '../utils/kraServiceCatalog';
 import { recordKraServiceOrder } from '../services/authAndBilling';
-import { SavedPinRecord } from '../types';
+import { KraServiceItem, SavedPinRecord, VerifiedOrderContext } from '../types';
 
 export { MWASH_KRA_SERVICES, WHATSAPP_NUMBER, buildWhatsAppOrderUrl };
 export type { KraServiceItem, VerifiedOrderContext };

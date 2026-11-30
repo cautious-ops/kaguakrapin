@@ -39,7 +39,7 @@ import { SmartToastItem } from './SmartToast';
 import { PostVerifyKraServices } from './PostVerifyKraServices';
 import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 import { InvalidPinNewPinPrompt } from './InvalidPinNewPinPrompt';
-import type { VerifiedOrderContext } from '../data/kraServices';
+import type { VerifiedOrderContext } from '../types';
 import { SharePinButton } from './SharePinButton';
 
 interface ImportCertificateCheckerProps {

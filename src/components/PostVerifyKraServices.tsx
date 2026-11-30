@@ -14,10 +14,9 @@ import {
 } from 'lucide-react';
 import {
   MWASH_KRA_SERVICES,
-  KraServiceItem,
-  VerifiedOrderContext,
   buildWhatsAppOrderUrl,
-} from '../data/kraServices';
+} from '../utils/kraServiceCatalog';
+import type { KraServiceItem, VerifiedOrderContext } from '../types';
 import { recordKraServiceOrder } from '../services/authAndBilling';
 
 interface PostVerifyKraServicesProps {

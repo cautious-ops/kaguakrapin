@@ -83,7 +83,7 @@ import { VatExemptionChecker } from './VatExemptionChecker';
 import { ImportCertificateChecker } from './ImportCertificateChecker';
 import { TaxStationChecker } from './TaxStationChecker';
 import { SmartToastItem } from './SmartToast';
-import type { VerifiedOrderContext } from '../data/kraServices';
+import type { VerifiedOrderContext } from '../types';
 
 interface AdminDashboardProps {
   onOpenSettings: () => void;

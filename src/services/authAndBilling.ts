@@ -8,6 +8,7 @@ import {
   DatabaseTestResult,
   DeveloperApiKeyRecord,
   FeatureFlags,
+  KraServiceOrderSource,
   PaymentTransaction,
   PublicAuthConfig,
   SavedPinRecord,
@@ -16,7 +17,6 @@ import {
   SiteLicenseRecord,
   TaxpayerType,
 } from '../types';
-import type { KraServiceOrderSource } from '../data/kraServices';
 
 const SESSION_TOKEN_KEY = 'kra_checker_session_token';
 const CACHED_USER_KEY = 'kra_checker_cached_user';

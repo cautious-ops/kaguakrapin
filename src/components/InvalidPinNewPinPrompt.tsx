@@ -10,9 +10,9 @@ import {
 } from 'lucide-react';
 import {
   NEW_KRA_PIN_SERVICE,
-  VerifiedOrderContext,
   buildWhatsAppOrderUrl,
-} from '../data/kraServices';
+} from '../utils/kraServiceCatalog';
+import type { VerifiedOrderContext } from '../types';
 import { recordKraServiceOrder } from '../services/authAndBilling';
 
 interface InvalidPinNewPinPromptProps {

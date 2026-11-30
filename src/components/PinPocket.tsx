@@ -18,7 +18,7 @@ import { savePinToPocket, removePinFromPocket } from '../services/authAndBilling
 import { KraAuthRequiredError, KraPaymentRequiredError, KraBlockedError } from '../services/kraApi';
 import { KraBrandLoader } from './KraBrandLoader';
 import { SmartToastItem } from './SmartToast';
-import { VerifiedOrderContext } from '../data/kraServices';
+import type { VerifiedOrderContext } from '../types';
 import { SharePinButton } from './SharePinButton';
 import { triggerPinCopiedOrderPopup } from './PostCopyServicesPopup';
 

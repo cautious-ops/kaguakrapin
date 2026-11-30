@@ -96,6 +96,34 @@ export interface AdminNotificationRecord {
   read: boolean;
 }
 
+export type KraServiceOrderSource = 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
+
+export interface KraServiceItem {
+  id: string;
+  title: string;
+  shortLabel: string;
+  category:
+    | 'KRA PIN & Registration'
+    | 'KRA Returns & Filing'
+    | 'KRA Compliance'
+    | 'Business & Compliance';
+  price: string;
+  priceAmount: number;
+  description: string;
+  turnaround: string;
+  requirements: string;
+  quickAfterVerify?: boolean;
+}
+
+export interface VerifiedOrderContext {
+  pin: string;
+  taxpayerName?: string;
+  idNumber?: string;
+  taxpayerType?: string;
+  status?: string;
+  obligations?: string[];
+}
+
 export interface ServiceOrderLineItem {
   id: string;
   title: string;

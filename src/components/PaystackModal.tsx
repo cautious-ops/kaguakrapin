@@ -94,6 +94,9 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
   const [showCardFallback, setShowCardFallback] = useState(false);
   const [guestEmail, setGuestEmail] = useState<string>(DEFAULT_SKIP_LOGIN_EMAIL);
   const [activeTab, setActiveTab] = useState<'buy' | 'history'>('buy');
+  const [checkoutStep, setCheckoutStep] = useState<'select' | 'phone'>(() =>
+    initialBulkTierId || initialSingleChecks ? 'phone' : 'select'
+  );
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,21 +120,43 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const pollingRef = useRef<number | null>(null);
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
+  const mpesaInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
     if (initialBulkTierId) {
       setPackCategory('bulk');
       setSelectedBulkTierId(initialBulkTierId);
       setActiveTab('buy');
+      setCheckoutStep('phone');
     } else if (initialSingleChecks) {
       const matchedPack = singlePacks.find((p) => p.checks === initialSingleChecks);
       if (matchedPack) {
         setPackCategory('single');
         setSelectedPackId(matchedPack.id);
         setActiveTab('buy');
+        setCheckoutStep('phone');
+      } else {
+        setCheckoutStep('select');
       }
+    } else if (!stkPending && !pendingCardTx) {
+      setCheckoutStep('select');
     }
-  }, [initialBulkTierId, initialSingleChecks, singlePacks]);
+  }, [isOpen, initialBulkTierId, initialSingleChecks, singlePacks]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'buy' || checkoutStep !== 'phone' || stkPending || pendingCardTx) {
+      return;
+    }
+    if (modalBodyRef.current) {
+      modalBodyRef.current.scrollTop = 0;
+    }
+    const timer = window.setTimeout(() => {
+      mpesaInputRef.current?.focus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, activeTab, checkoutStep, stkPending, pendingCardTx]);
 
   useEffect(() => {
     if (!isOpen || !user) return;
@@ -164,6 +189,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
       );
       setStkPending(null);
       setPendingCardTx(null);
+      setCheckoutStep('select');
       fetchPaymentHistory()
         .then((d) => {
           setTransactions(d.transactions || []);
@@ -237,6 +263,40 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     packCategory === 'bulk'
       ? `${activeBulkTier.label} (${activeBulkTier.checksGranted} Checks)`
       : `${activeSinglePack.checks} Checks`;
+  const selectedPackageSublabel =
+    packCategory === 'bulk' ? activeBulkTier.label : activeSinglePack.label;
+  const selectedPerCheckKes = (totalKes / Math.max(1, totalChecksCount))
+    .toFixed(2)
+    .replace(/\.00$/, '');
+
+  const handleSelectSinglePack = (packId: SingleCheckPack['id']) => {
+    setPackCategory('single');
+    setSelectedPackId(packId);
+    setError(null);
+    setSuccessNotice(null);
+    setShowCardFallback(false);
+    setCheckoutStep('phone');
+  };
+
+  const handleSelectBulkTier = (tierId: BulkPricingTier['id']) => {
+    setPackCategory('bulk');
+    setSelectedBulkTierId(tierId);
+    setError(null);
+    setSuccessNotice(null);
+    setShowCardFallback(false);
+    setCheckoutStep('phone');
+  };
+
+  const handleCancelCheckoutForm = () => {
+    setStkPending(null);
+    setPendingCardTx(null);
+    setShowCardFallback(false);
+    setError(null);
+    setCheckoutStep('select');
+    if (modalBodyRef.current) {
+      modalBodyRef.current.scrollTop = 0;
+    }
+  };
 
   const handleSendStkPush = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -246,6 +306,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     const cleanPhone = mpesaPhone.trim();
     if (!cleanPhone) {
       setError('Enter your M-Pesa phone number (e.g. 0712 345 678 or 0112 345 678).');
+      mpesaInputRef.current?.focus();
       return;
     }
 
@@ -346,6 +407,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
   };
 
   const isLocked = Boolean(stkPending || pendingCardTx);
+  const showPhoneFormStep = checkoutStep === 'phone' || Boolean(stkPending) || Boolean(pendingCardTx);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-xs">
@@ -361,7 +423,9 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                 {user ? 'Direct M-Pesa STK Top-Up' : 'Instant M-Pesa Check Pass'}
               </h3>
               <p className="text-xs text-white/90">
-                Enter phone number only &middot; Instant M-Pesa STK prompt on your phone
+                {showPhoneFormStep
+                  ? 'Enter your M-Pesa phone number to receive an instant STK prompt'
+                  : 'Tap a package below to enter your M-Pesa phone number'}
               </p>
             </div>
           </div>
@@ -404,7 +468,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
           )}
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+        <div ref={modalBodyRef} className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 text-xs">
           {/* Current Balance Strip */}
           {user && credits && (
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
@@ -460,123 +524,129 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                 </div>
               )}
 
-              {/* Category Toggle: Check Packs vs Bulk Tiers */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => setPackCategory('single')}
-                  className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    packCategory === 'single'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  <span>Check Packs (2–250)</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => setPackCategory('bulk')}
-                  className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    packCategory === 'bulk'
-                      ? 'bg-white dark:bg-slate-900 text-[#F6821F] shadow-2xs'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Bulk Pricing (Up to 1,000)</span>
-                </button>
-              </div>
-
-              {packCategory === 'single' ? (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {singlePacks.map((opt) => {
-                      const isSelected = selectedPackId === opt.id;
-                      const perCheck = (opt.amountKes / opt.checks).toFixed(2).replace(/\.00$/, '');
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={isLocked}
-                          onClick={() => setSelectedPackId(opt.id)}
-                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
-                            isSelected
-                              ? 'border-[#16A34A] bg-emerald-50/70 dark:bg-emerald-950/30 ring-2 ring-[#16A34A]/25'
-                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
-                              {opt.checks} Checks
-                            </span>
-                            {opt.badge && (
-                              <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
-                                {opt.badge}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-base font-black text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
-                            KSh {opt.amountKes.toLocaleString()}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {opt.label} &middot; KSh {perCheck}/chk
-                          </div>
-                        </button>
-                      );
-                    })}
+              {!showPhoneFormStep ? (
+                <>
+                  {/* Step 1: Select Package */}
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      disabled={isLocked}
+                      onClick={() => setPackCategory('single')}
+                      className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        packCategory === 'single'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>Check Packs (2–250)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLocked}
+                      onClick={() => setPackCategory('bulk')}
+                      className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        packCategory === 'bulk'
+                          ? 'bg-white dark:bg-slate-900 text-[#F6821F] shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>Bulk Pricing (Up to 1,000)</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isLocked}
-                    onClick={() => {
-                      setPackCategory('bulk');
-                      setSelectedBulkTierId(bulkTiers[0].id);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#F6821F] flex items-center justify-between cursor-pointer transition-colors"
-                  >
-                    <span>Processing 50–1,000 IDs in one CSV batch? Switch to Bulk Pricing</span>
-                    <span className="font-bold text-[#F6821F]">From KSh 250 &rarr;</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  {bulkTiers.map((tier) => {
-                    const isSelected = selectedBulkTierId === tier.id;
-                    const perCheck = (tier.amountKes / tier.checksGranted)
-                      .toFixed(2)
-                      .replace(/\.00$/, '');
-                    return (
+
+                  {packCategory === 'single' ? (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {singlePacks.map((opt) => {
+                          const isSelected = selectedPackId === opt.id;
+                          const perCheck = (opt.amountKes / opt.checks).toFixed(2).replace(/\.00$/, '');
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={isLocked}
+                              onClick={() => handleSelectSinglePack(opt.id)}
+                              className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
+                                isSelected
+                                  ? 'border-[#16A34A] bg-emerald-50/70 dark:bg-emerald-950/30 ring-1 ring-[#16A34A]/25'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-[#16A34A]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
+                                  {opt.checks} Checks
+                                </span>
+                                {opt.badge && (
+                                  <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
+                                    {opt.badge}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-base font-black text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                                KSh {opt.amountKes.toLocaleString()}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                {opt.label} &middot; KSh {perCheck}/chk
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                       <button
-                        key={tier.id}
                         type="button"
                         disabled={isLocked}
-                        onClick={() => setSelectedBulkTierId(tier.id)}
-                        className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'border-[#F6821F] bg-orange-50/70 dark:bg-orange-950/30 ring-2 ring-[#F6821F]/25'
-                            : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
-                        }`}
+                        onClick={() => {
+                          setPackCategory('bulk');
+                          setSelectedBulkTierId(bulkTiers[0].id);
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#F6821F] flex items-center justify-between cursor-pointer transition-colors"
                       >
-                        <div className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
-                          {tier.checksGranted.toLocaleString()} Checks
-                        </div>
-                        <div className="text-base font-black text-[#F6821F] tabular-nums">
-                          KSh {tier.amountKes.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {tier.label} &middot; KSh {perCheck}/check
-                        </div>
+                        <span>Processing 50–1,000 IDs in one CSV batch? Switch to Bulk Pricing</span>
+                        <span className="font-bold text-[#F6821F]">From KSh 250 &rarr;</span>
                       </button>
-                    );
-                  })}
-                </div>
-              )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {bulkTiers.map((tier) => {
+                        const isSelected = selectedBulkTierId === tier.id;
+                        const perCheck = (tier.amountKes / tier.checksGranted)
+                          .toFixed(2)
+                          .replace(/\.00$/, '');
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            disabled={isLocked}
+                            onClick={() => handleSelectBulkTier(tier.id)}
+                            className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-[#F6821F] bg-orange-50/70 dark:bg-orange-950/30 ring-1 ring-[#F6821F]/25'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-[#F6821F]'
+                            }`}
+                          >
+                            <div className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
+                              {tier.checksGranted.toLocaleString()} Checks
+                            </div>
+                            <div className="text-base font-black text-[#F6821F] tabular-nums">
+                              KSh {tier.amountKes.toLocaleString()}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {tier.label} &middot; KSh {perCheck}/check
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
-              {/* Active M-Pesa STK Push Waiting Card */}
-              {stkPending ? (
+                  <div className="text-center text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                    Select any package above to enter your M-Pesa number &middot; Minimum: KSh {minAmountKes} ({minChecks} checks).
+                  </div>
+                </>
+              ) : stkPending ? (
+                /* Active M-Pesa STK Push Waiting Card */
                 <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2 text-sm">
@@ -618,6 +688,13 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                     >
                       Change Phone
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelCheckoutForm}
+                      className="min-h-[44px] py-2.5 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
                   </div>
                   <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 text-center">
                     Auto-checking every few seconds — credits unlock immediately once you enter your M-Pesa PIN.
@@ -643,7 +720,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                       href={pendingCardTx.authorization_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex-1 py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300 font-bold flex items-center justify-center gap-1.5"
+                      className="flex-1 min-h-[44px] py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300 font-bold flex items-center justify-center gap-1.5"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Open Paystack</span>
@@ -652,106 +729,148 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                       type="button"
                       onClick={() => void handleManualVerify(pendingCardTx.reference, pendingCardTx.checksCount)}
                       disabled={verifying}
-                      className="flex-1 py-2.5 px-3 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="flex-1 min-h-[44px] py-2.5 px-3 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${verifying ? 'animate-spin' : ''}`} />
                       <span>{verifying ? 'Verifying...' : 'Verify Payment'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelCheckoutForm}
+                      className="min-h-[44px] py-2.5 px-3.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
                   </div>
                 </div>
               ) : (
-                <form onSubmit={handleSendStkPush} className="space-y-3">
-                  <div>
-                    <label
-                      htmlFor="mpesa-stk-phone-input"
-                      className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5"
-                    >
-                      M-Pesa Phone Number (STK Push Only)
-                    </label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="mpesa-stk-phone-input"
-                        type="tel"
-                        inputMode="tel"
-                        autoComplete="tel"
-                        value={mpesaPhone}
-                        onChange={(e) => setMpesaPhone(e.target.value)}
-                        placeholder="e.g. 0712 345 678 or 0112 345 678"
-                        className="w-full pl-9 pr-3 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
-                      />
+                /* Step 2: M-Pesa Phone Number Form (Appears Immediately at Top) */
+                <div className="space-y-3.5">
+                  <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        Selected Package
+                      </div>
+                      <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+                        {totalChecksCount.toLocaleString()} Checks &middot; KSh {totalKes.toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                        {selectedPackageSublabel} &middot; KSh {selectedPerCheckKes}/check
+                      </div>
                     </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    id="paystack-pay-btn"
-                    className="w-full min-h-[48px] py-3.5 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
-                  >
-                    {loading ? (
-                      <>
-                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        <span>Sending M-Pesa STK Prompt...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Smartphone className="w-4 h-4" />
-                        <span>
-                          Pay KSh {totalKes.toLocaleString()} via M-Pesa ({totalChecksLabel})
-                        </span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Optional secondary Card / Bank Checkout toggle */}
-                  <div className="pt-1">
                     <button
                       type="button"
-                      onClick={() => setShowCardFallback((prev) => !prev)}
-                      className="w-full py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                      onClick={handleCancelCheckoutForm}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      <span>Prefer Visa / Mastercard / Bank Checkout?</span>
-                      {showCardFallback ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      Change Package
                     </button>
-
-                    {showCardFallback && (
-                      <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-                        {!user && (
-                          <div>
-                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                              Email for Card Receipt
-                            </label>
-                            <div className="relative">
-                              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                              <input
-                                type="email"
-                                value={guestEmail}
-                                onChange={(e) => setGuestEmail(e.target.value)}
-                                placeholder="mwashcyber@gmail.com"
-                                className="w-full pl-8 pr-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs"
-                              />
-                            </div>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleStartCardFallback()}
-                          disabled={loading}
-                          className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <CreditCard className="w-3.5 h-3.5" />
-                          <span>Pay KSh {totalKes.toLocaleString()} with Card / Paystack</span>
-                        </button>
-                      </div>
-                    )}
                   </div>
-                </form>
-              )}
 
-              <div className="text-center text-[11px] text-slate-500 dark:text-slate-400">
-                Minimum top-up: KSh {minAmountKes} ({minChecks} checks) &middot; Direct M-Pesa STK Push powered by Paystack.
-              </div>
+                  <form onSubmit={handleSendStkPush} className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="mpesa-stk-phone-input"
+                        className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5"
+                      >
+                        Enter M-Pesa Phone Number
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          ref={mpesaInputRef}
+                          id="mpesa-stk-phone-input"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="tel"
+                          value={mpesaPhone}
+                          onChange={(e) => setMpesaPhone(e.target.value)}
+                          placeholder="e.g. 0712 345 678 or 0112 345 678"
+                          className="w-full pl-9 pr-3 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        id="paystack-pay-btn"
+                        className="flex-1 min-h-[48px] py-3.5 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                      >
+                        {loading ? (
+                          <>
+                            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            <span>Sending M-Pesa STK Prompt...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Smartphone className="w-4 h-4" />
+                            <span>Pay KSh {totalKes.toLocaleString()} via M-Pesa</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleCancelCheckoutForm}
+                        id="paystack-cancel-package-btn"
+                        className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs cursor-pointer transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+
+                    {/* Optional secondary Card / Bank Checkout toggle */}
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowCardFallback((prev) => !prev)}
+                        className="w-full py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <span>Prefer Visa / Mastercard / Bank Checkout?</span>
+                        {showCardFallback ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+
+                      {showCardFallback && (
+                        <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                          {!user && (
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                Email for Card Receipt
+                              </label>
+                              <div className="relative">
+                                <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                  type="email"
+                                  value={guestEmail}
+                                  onChange={(e) => setGuestEmail(e.target.value)}
+                                  placeholder="mwashcyber@gmail.com"
+                                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs"
+                                />
+                              </div>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleStartCardFallback()}
+                            disabled={loading}
+                            className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>Pay KSh {totalKes.toLocaleString()} with Card / Paystack</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </form>
+
+                  <div className="text-center text-[11px] text-slate-500 dark:text-slate-400">
+                    Direct M-Pesa STK Push ({totalChecksLabel}) powered by Paystack.
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <div className="space-y-2.5">
