@@ -300,7 +300,7 @@ export const ActivityHistory: React.FC<ActivityHistoryProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportActivityLogsToPdf(filteredAndSortedLogs)}
+                onClick={() => void exportActivityLogsToPdf(filteredAndSortedLogs)}
                 disabled={!filteredAndSortedLogs.length}
                 className="px-3 py-2 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] text-xs font-bold text-white transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
               >

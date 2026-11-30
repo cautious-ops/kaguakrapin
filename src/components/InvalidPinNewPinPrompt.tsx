@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Briefcase, MessageCircle, UserPlus } from 'lucide-react';
+import {
+  Briefcase,
+  MessageCircle,
+  UserPlus,
+  Send,
+  Phone,
+  FileCheck2,
+  AlertCircle,
+} from 'lucide-react';
 import {
   NEW_KRA_PIN_SERVICE,
   VerifiedOrderContext,
@@ -20,7 +28,17 @@ export const InvalidPinNewPinPrompt: React.FC<InvalidPinNewPinPromptProps> = ({
   reason,
   onOpenAllServices,
 }) => {
+  const [customerPhone, setCustomerPhone] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kra_checker_last_mpesa_phone') || '';
+    } catch {
+      return '';
+    }
+  });
   const [note, setNote] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmedOrderId, setConfirmedOrderId] = useState<string | null>(null);
 
   const cleanPin = (checkedPin || '').trim().toUpperCase();
   const cleanId = (checkedId || '').trim();
@@ -41,7 +59,54 @@ export const InvalidPinNewPinPrompt: React.FC<InvalidPinNewPinPromptProps> = ({
     [orderContext, note]
   );
 
-  const handleTrackOrder = () => {
+  const handleSubmitOnlineOrder = async () => {
+    setErrorMsg(null);
+    setConfirmedOrderId(null);
+
+    const cleanPhone = customerPhone.trim();
+    if (cleanPhone.replace(/\D/g, '').length < 9) {
+      setErrorMsg('Enter your phone number (e.g. 0712 345 678) so we can register your KRA PIN.');
+      return;
+    }
+
+    try {
+      localStorage.setItem('kra_checker_last_mpesa_phone', cleanPhone);
+    } catch {
+      // ignore
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await recordKraServiceOrder({
+        services: [
+          {
+            id: NEW_KRA_PIN_SERVICE.id,
+            title: NEW_KRA_PIN_SERVICE.title,
+            shortLabel: NEW_KRA_PIN_SERVICE.shortLabel,
+            priceAmount: NEW_KRA_PIN_SERVICE.priceAmount,
+          },
+        ],
+        source: 'invalid_pin_prompt',
+        orderChannel: 'online',
+        customerPhone: cleanPhone,
+        pin: cleanPin || undefined,
+        idNumber: cleanId || undefined,
+        note: note.trim() || reason || undefined,
+      });
+
+      if (!res.ok) {
+        setErrorMsg(res.message || 'Unable to submit online order.');
+        return;
+      }
+
+      setConfirmedOrderId(res.orderId || `ORD-${Date.now()}`);
+      setNote('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleTrackWhatsApp = () => {
     void recordKraServiceOrder({
       services: [
         {
@@ -52,6 +117,8 @@ export const InvalidPinNewPinPrompt: React.FC<InvalidPinNewPinPromptProps> = ({
         },
       ],
       source: 'invalid_pin_prompt',
+      orderChannel: 'whatsapp',
+      customerPhone: customerPhone.trim() || undefined,
       pin: cleanPin || undefined,
       idNumber: cleanId || undefined,
       note: note.trim() || reason || undefined,
@@ -70,14 +137,14 @@ export const InvalidPinNewPinPrompt: React.FC<InvalidPinNewPinPromptProps> = ({
           </div>
           <div>
             <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
-              Invalid or Missing KRA PIN? Order a New KRA PIN
+              Invalid or Missing KRA PIN? Order a New KRA PIN Online
             </h4>
             <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
               {cleanPin
-                ? `PIN ${cleanPin} appears invalid, inactive, or unregistered. Would you like us to register a brand-new KRA PIN for you?`
+                ? `PIN ${cleanPin} appears invalid, inactive, or unregistered. Place an online order below to register a brand-new KRA PIN.`
                 : cleanId
-                ? `No KRA PIN was found for ID ${cleanId}. Would you like us to register a brand-new KRA PIN for you?`
-                : 'If your PIN is invalid or not yet registered on iTax, we can register a new KRA PIN for you right away.'}
+                ? `No KRA PIN was found for ID ${cleanId}. Place an online order below to register a brand-new KRA PIN.`
+                : 'If your PIN is invalid or not yet registered on iTax, order a new KRA PIN directly online below.'}
             </p>
           </div>
         </div>
@@ -87,26 +154,69 @@ export const InvalidPinNewPinPrompt: React.FC<InvalidPinNewPinPromptProps> = ({
         </span>
       </div>
 
-      <input
-        type="text"
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="Optional: National ID number, phone, email, or Individual / Company..."
-        aria-label="Details for new KRA PIN registration"
-        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
-      />
+      {errorMsg && (
+        <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {confirmedOrderId && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+          <FileCheck2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>
+            <strong>New KRA PIN Order Submitted!</strong> Ref:{' '}
+            <strong className="font-mono">{confirmedOrderId}</strong>. We will contact{' '}
+            <strong className="font-mono">{customerPhone}</strong> shortly.
+          </span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="relative">
+          <Phone className="w-3.5 h-3.5 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="tel"
+            inputMode="tel"
+            value={customerPhone}
+            onChange={(e) => setCustomerPhone(e.target.value)}
+            placeholder="Your Phone Number (e.g. 0712 345 678)"
+            aria-label="Phone number for new KRA PIN registration"
+            className="w-full pl-8 pr-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 font-mono text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
+          />
+        </div>
+        <input
+          type="text"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="Optional: National ID number, email, or Individual / Company..."
+          aria-label="Details for new KRA PIN registration"
+          className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
+        />
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={submitting}
+          id="order-new-kra-pin-online-btn"
+          onClick={() => void handleSubmitOnlineOrder()}
+          className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] disabled:opacity-50 text-white font-extrabold text-xs shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <Send className="w-3.5 h-3.5 shrink-0" />
+          <span>{submitting ? 'Submitting...' : `Order New KRA PIN Online (${NEW_KRA_PIN_SERVICE.price})`}</span>
+        </button>
+
         <a
           href={whatsappUrl}
           target="_blank"
           rel="noopener noreferrer"
           id="order-new-kra-pin-whatsapp-btn"
-          onClick={handleTrackOrder}
-          className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-extrabold text-xs shadow-xs transition-colors whitespace-nowrap"
+          onClick={handleTrackWhatsApp}
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#25D366]/10 hover:bg-[#25D366]/20 border border-[#25D366]/35 text-emerald-700 dark:text-emerald-400 font-bold text-xs transition-colors whitespace-nowrap"
         >
           <MessageCircle className="w-4 h-4 fill-current shrink-0" />
-          <span>Order New KRA PIN via WhatsApp ({NEW_KRA_PIN_SERVICE.price})</span>
+          <span>WhatsApp</span>
         </a>
 
         {onOpenAllServices && (

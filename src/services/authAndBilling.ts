@@ -27,6 +27,9 @@ export const DEFAULT_SINGLE_CHECK_PACKS: SingleCheckPack[] = [
   { id: 'pack_2', checks: 2, amountKes: 20, label: 'Minimum M-Pesa Entry' },
   { id: 'pack_6', checks: 6, amountKes: 50, label: '5 + 1 Bonus Pack', badge: '+1 Bonus' },
   { id: 'pack_15', checks: 15, amountKes: 100, label: 'Daily Cyber Cafe Pack', badge: 'Popular' },
+  { id: 'pack_45', checks: 45, amountKes: 250, label: 'Standard Value Pack' },
+  { id: 'pack_100', checks: 100, amountKes: 500, label: 'Business Pack', badge: 'Best Value' },
+  { id: 'pack_250', checks: 250, amountKes: 1000, label: 'Agency Pack', badge: 'Max Savings' },
 ];
 
 export const DEFAULT_BULK_TIERS: BulkPricingTier[] = [
@@ -337,6 +340,56 @@ export async function initializePaystackPayment(
   return data;
 }
 
+export async function initiateDirectMpesaStkPush(params: {
+  phoneNumber: string;
+  checksCount?: number;
+  bulkTierId?: string;
+  packId?: string;
+  guestEmail?: string;
+}): Promise<{
+  ok: boolean;
+  paid: boolean;
+  reference: string;
+  status: string;
+  displayText: string;
+  amountKes: number;
+  checksCount: number;
+  purchaseType?: 'checks' | 'bulk_tier';
+  bulkTierId?: string;
+  phone: string;
+  isGuest?: boolean;
+  _sessionToken?: string;
+  user?: AuthUser | null;
+  credits?: CreditsSummary | null;
+}> {
+  const res = await fetch('/api/payments/paystack/stk-push', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      phoneNumber: params.phoneNumber,
+      checksCount: params.checksCount,
+      bulkTierId: params.bulkTierId,
+      packId: params.packId,
+      email: params.guestEmail,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err: any = new Error(data.message || 'Failed to send M-Pesa STK prompt.');
+    err.code = data.error;
+    throw err;
+  }
+  if (data._sessionToken) {
+    setStoredSessionToken(data._sessionToken);
+  }
+  return data;
+}
+
 export async function initializeSiteLicensePayment(
   email: string,
   targetDomain: string
@@ -403,8 +456,13 @@ export async function initializeApiKeyPayment(
   return data;
 }
 
-export async function verifyPaystackPayment(reference: string): Promise<{
+export async function verifyPaystackPayment(
+  reference: string,
+  options?: { allowPending?: boolean }
+): Promise<{
   ok: boolean;
+  pending?: boolean;
+  status?: string;
   alreadyProcessed?: boolean;
   purchaseType?: 'checks' | 'bulk_tier' | 'site_license' | 'api_key';
   checksAdded?: number;
@@ -424,13 +482,14 @@ export async function verifyPaystackPayment(reference: string): Promise<{
       ...getAuthHeaders(),
     },
     credentials: 'include',
-    body: JSON.stringify({ reference }),
+    body: JSON.stringify({ reference, allowPending: Boolean(options?.allowPending) }),
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err: any = new Error(data.message || data.error || 'Payment verification failed.');
     err.code = data.error;
+    err.status = data.status;
     throw err;
   }
   if (data._sessionToken) {
@@ -743,11 +802,15 @@ export async function clearAdminLogsApi(
 export async function recordKraServiceOrder(payload: {
   services: ServiceOrderLineItem[];
   source: KraServiceOrderSource;
+  orderChannel?: 'online' | 'whatsapp';
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
   pin?: string;
   taxpayerName?: string;
   idNumber?: string;
   note?: string;
-}): Promise<{ ok: boolean; orderId?: string }> {
+}): Promise<{ ok: boolean; orderId?: string; message?: string }> {
   try {
     const res = await fetch('/api/services/order', {
       method: 'POST',
@@ -756,13 +819,16 @@ export async function recordKraServiceOrder(payload: {
         ...getAuthHeaders(),
       },
       credentials: 'include',
-      keepalive: true,
+      keepalive: payload.orderChannel === 'whatsapp',
       body: JSON.stringify(payload),
     });
-    if (!res.ok) return { ok: false };
-    return await res.json().catch(() => ({ ok: true }));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, message: data.message || 'Could not submit service order.' };
+    }
+    return { ok: true, orderId: data.orderId, ...data };
   } catch {
-    return { ok: false };
+    return { ok: false, message: 'Network error submitting service order.' };
   }
 }
 

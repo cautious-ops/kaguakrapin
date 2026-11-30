@@ -726,8 +726,10 @@ export default function App() {
           installed: isInstalledStandaloneApp(),
         });
       }
+      return session;
     } catch (err) {
       console.warn('Failed to load session:', err);
+      return null;
     }
   }, [showToast]);
 
@@ -827,13 +829,6 @@ export default function App() {
         title: 'Login Not Completed',
         message: returnedAuthError,
       });
-    } else if (authStatus === 'success') {
-      showToast({
-        type: 'success',
-        title: 'Login Successful',
-        badge: '10 Free Checks',
-        message: 'Your account is active and ready to verify KRA PINs.',
-      });
     }
 
     if (paymentStatus === 'error') {
@@ -889,10 +884,31 @@ export default function App() {
       window.__dismissKraLaunchSplash?.();
     }, 1500);
 
-    void refreshSession().finally(() => {
-      window.clearTimeout(splashFallbackTimer);
-      window.__dismissKraLaunchSplash?.();
-    });
+    void refreshSession()
+      .then((session) => {
+        if (authStatus === 'success') {
+          if (session?.credits?.freeChecksRevoked) {
+            showToast({
+              type: 'info',
+              title: 'Login Successful',
+              badge: `${session.credits.totalRemaining} Credits`,
+              message:
+                'Account signed in. Complimentary free checks are withheld on shared IP accounts — pay via M-Pesa STK Push to check PINs.',
+            });
+          } else {
+            showToast({
+              type: 'success',
+              title: 'Login Successful',
+              badge: `${session?.credits?.totalRemaining ?? 10} Checks Ready`,
+              message: 'Your account is active and ready to verify KRA PINs.',
+            });
+          }
+        }
+      })
+      .finally(() => {
+        window.clearTimeout(splashFallbackTimer);
+        window.__dismissKraLaunchSplash?.();
+      });
   }, [refreshSession, showToast]);
 
   // Listen for popup / WebView postMessage completions from /auth/callback and /payment/callback

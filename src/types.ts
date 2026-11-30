@@ -7,7 +7,7 @@ export interface TaxpayerTypeOption {
 }
 
 export interface SingleCheckPack {
-  id: 'pack_2' | 'pack_6' | 'pack_15';
+  id: 'pack_2' | 'pack_6' | 'pack_15' | 'pack_45' | 'pack_100' | 'pack_250';
   checks: number;
   amountKes: number;
   label: string;
@@ -109,6 +109,7 @@ export interface ServiceOrderRecord {
   userSub?: string;
   customerName?: string;
   customerEmail?: string;
+  customerPhone?: string;
   pin?: string;
   taxpayerName?: string;
   idNumber?: string;
@@ -116,7 +117,8 @@ export interface ServiceOrderRecord {
   totalKes: number;
   note?: string;
   source: 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
-  status: 'forwarded_whatsapp';
+  orderChannel?: 'online' | 'whatsapp';
+  status: 'online_submitted' | 'forwarded_whatsapp' | 'completed';
   ip?: string;
   deviceType?: 'mobile' | 'desktop' | 'pwa';
   createdAt: string;

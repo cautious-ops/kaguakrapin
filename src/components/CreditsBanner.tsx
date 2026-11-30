@@ -33,10 +33,10 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
               Login for 10 Free Checks or Start at KSh {minAmountKes} ({minChecks} Checks)
             </div>
             <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-              Logged-in users get 10 free checks; top-ups start at KSh {minAmountKes} for {minChecks} checks (KSh {pricePerCheckKes}/check) via Paystack.
+              Logged-in users get 10 free checks; pay directly via M-Pesa STK Push from KSh {minAmountKes} ({minChecks} checks) — up to 250 checks for KSh 1,000.
             </p>
             <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">
-              Warning: One account per user — creating duplicate email addresses risks losing the 10 free checks or getting blocked.
+              Warning: One account per user/IP — duplicate accounts do not receive automatic free checks and risk getting blocked.
             </p>
           </div>
         </div>
@@ -55,10 +55,10 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
             type="button"
             onClick={onOpenPaystack}
             id="banner-guest-pay-btn"
-            className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+            className="min-h-[40px] px-3 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
           >
             <CreditCard className="w-3.5 h-3.5 shrink-0" />
-            <span>From KSh {minAmountKes} ({minChecks} Checks)</span>
+            <span>M-Pesa STK · From KSh {minAmountKes}</span>
           </button>
         </div>
       </div>
@@ -105,8 +105,8 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
                 ? 'Unlimited Admin Checks Active'
                 : isOut
                 ? freeChecksRevoked
-                  ? `Free checks removed — Top up from KSh ${minAmountKes} (${minChecks} checks)`
-                  : `Checks exhausted — Top up from KSh ${minAmountKes} (${minChecks} checks)`
+                  ? `Free checks withheld/removed — Top up via M-Pesa from KSh ${minAmountKes}`
+                  : `Checks exhausted — Top up via M-Pesa from KSh ${minAmountKes} (${minChecks} checks)`
                 : `${remaining} Check${remaining === 1 ? '' : 's'} Remaining`}
             </span>
             <span className="text-[11px] font-mono font-normal text-slate-500 dark:text-slate-400 tabular-nums">
@@ -115,7 +115,7 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
                 : isGuest
                 ? `(Paid Pass: ${paidRem} • Or login for 10 free)`
                 : freeChecksRevoked
-                ? `(10 free removed • Paid: ${paidRem})`
+                ? `(Free checks withheld • Paid: ${paidRem})`
                 : freeRem > freeAllowance
                 ? `(Free + Awarded: ${freeRem} • Paid: ${paidRem})`
                 : `(Free: ${freeRem}/${freeAllowance} • Paid: ${paidRem})`}
@@ -153,12 +153,12 @@ export const CreditsBanner: React.FC<CreditsBannerProps> = ({
           id="banner-buy-checks-btn"
           className={`min-h-[38px] px-3.5 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors ${
             isOut
-              ? 'bg-[#0BA4DB] hover:bg-[#098EC0] text-white'
+              ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
               : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white border border-slate-700'
           }`}
         >
           <CreditCard className="w-3.5 h-3.5 shrink-0" />
-          <span>Buy Checks • From KSh {minAmountKes}</span>
+          <span>M-Pesa Top-Up · From KSh {minAmountKes}</span>
         </button>
       </div>
     </div>

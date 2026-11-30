@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   CreditCard,
@@ -11,6 +11,9 @@ import {
   Smartphone,
   Mail,
   Layers,
+  Phone,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   AuthUser,
@@ -23,6 +26,7 @@ import {
 import {
   DEFAULT_SINGLE_CHECK_PACKS,
   DEFAULT_BULK_TIERS,
+  initiateDirectMpesaStkPush,
   initializePaystackPayment,
   verifyPaystackPayment,
   fetchPaymentHistory,
@@ -42,6 +46,7 @@ interface PaystackModalProps {
 }
 
 const DEFAULT_SKIP_LOGIN_EMAIL = 'mwashcyber@gmail.com';
+const LAST_MPESA_PHONE_KEY = 'kra_checker_last_mpesa_phone';
 
 function isRunningInIframe(): boolean {
   try {
@@ -74,24 +79,44 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     initialBulkTierId ? 'bulk' : 'single'
   );
   const [selectedPackId, setSelectedPackId] = useState<SingleCheckPack['id']>(
-    (singlePacks.find((p) => p.checks === initialSingleChecks)?.id || singlePacks[0].id)
+    singlePacks.find((p) => p.checks === initialSingleChecks)?.id || singlePacks[0].id
   );
   const [selectedBulkTierId, setSelectedBulkTierId] = useState<BulkPricingTier['id']>(
     initialBulkTierId || bulkTiers[0].id
   );
+  const [mpesaPhone, setMpesaPhone] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LAST_MPESA_PHONE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showCardFallback, setShowCardFallback] = useState(false);
   const [guestEmail, setGuestEmail] = useState<string>(DEFAULT_SKIP_LOGIN_EMAIL);
   const [activeTab, setActiveTab] = useState<'buy' | 'history'>('buy');
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingTx, setPendingTx] = useState<{
+
+  const [stkPending, setStkPending] = useState<{
+    reference: string;
+    phone: string;
+    amountKes: number;
+    checksCount: number;
+    displayText: string;
+    pollCount: number;
+  } | null>(null);
+
+  const [pendingCardTx, setPendingCardTx] = useState<{
     reference: string;
     authorization_url: string;
     amountKes: number;
     checksCount: number;
   } | null>(null);
+
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
+  const pollingRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (initialBulkTierId) {
@@ -118,18 +143,147 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
       .catch(() => {});
   }, [isOpen, user?.sub]);
 
+  const handlePaymentConfirmed = useCallback(
+    (res: {
+      _sessionToken?: string;
+      guestToken?: string;
+      user?: AuthUser | null;
+      credits?: CreditsSummary | null;
+      checksAdded?: number;
+    }, fallbackChecksCount: number) => {
+      if (res._sessionToken || res.guestToken) {
+        setStoredSessionToken(res._sessionToken || res.guestToken || null);
+      }
+      if (res.user && res.credits) {
+        onSessionCreated(res.user, res.credits);
+      } else if (res.credits) {
+        onCreditsUpdated(res.credits);
+      }
+      setSuccessNotice(
+        `M-Pesa payment confirmed! +${res.checksAdded || fallbackChecksCount} check(s) added to your account.`
+      );
+      setStkPending(null);
+      setPendingCardTx(null);
+      fetchPaymentHistory()
+        .then((d) => {
+          setTransactions(d.transactions || []);
+          if (d.credits) onCreditsUpdated(d.credits, d.transactions);
+        })
+        .catch(() => {});
+    },
+    [onCreditsUpdated, onSessionCreated]
+  );
+
+  // Automatic polling while M-Pesa STK prompt is active
+  useEffect(() => {
+    if (!isOpen || !stkPending) {
+      if (pollingRef.current) {
+        window.clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const checkStkStatus = async () => {
+      if (cancelled) return;
+      try {
+        const res = await verifyPaystackPayment(stkPending.reference, { allowPending: true });
+        if (cancelled) return;
+        if (res.ok) {
+          handlePaymentConfirmed(res, stkPending.checksCount);
+          return;
+        }
+        setStkPending((prev) =>
+          prev
+            ? {
+                ...prev,
+                pollCount: prev.pollCount + 1,
+                displayText: res.message || prev.displayText,
+              }
+            : null
+        );
+      } catch (err: any) {
+        if (cancelled) return;
+        const statusStr = String(err?.status || '').toLowerCase();
+        if (statusStr === 'failed' || statusStr === 'abandoned' || statusStr === 'reversed') {
+          setError(err.message || 'M-Pesa STK payment was cancelled or failed. You can try again.');
+          setStkPending(null);
+        }
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void checkStkStatus();
+    }, 3500);
+    pollingRef.current = timer;
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      pollingRef.current = null;
+    };
+  }, [isOpen, stkPending?.reference, handlePaymentConfirmed]);
+
   if (!isOpen) return null;
 
   const activeSinglePack = singlePacks.find((p) => p.id === selectedPackId) || singlePacks[0];
   const activeBulkTier = bulkTiers.find((t) => t.id === selectedBulkTierId) || bulkTiers[0];
   const totalKes =
     packCategory === 'bulk' ? activeBulkTier.amountKes : activeSinglePack.amountKes;
+  const totalChecksCount =
+    packCategory === 'bulk' ? activeBulkTier.checksGranted : activeSinglePack.checks;
   const totalChecksLabel =
     packCategory === 'bulk'
       ? `${activeBulkTier.label} (${activeBulkTier.checksGranted} Checks)`
       : `${activeSinglePack.checks} Checks`;
 
-  const handleStartCheckout = async () => {
+  const handleSendStkPush = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setError(null);
+    setSuccessNotice(null);
+
+    const cleanPhone = mpesaPhone.trim();
+    if (!cleanPhone) {
+      setError('Enter your M-Pesa phone number (e.g. 0712 345 678 or 0112 345 678).');
+      return;
+    }
+
+    try {
+      localStorage.setItem(LAST_MPESA_PHONE_KEY, cleanPhone);
+    } catch {
+      // Ignore storage error
+    }
+
+    setLoading(true);
+    try {
+      const data = await initiateDirectMpesaStkPush({
+        phoneNumber: cleanPhone,
+        checksCount: totalChecksCount,
+        bulkTierId: packCategory === 'bulk' ? activeBulkTier.id : undefined,
+        packId: packCategory === 'single' ? activeSinglePack.id : undefined,
+      });
+
+      if (data.paid) {
+        handlePaymentConfirmed(data, data.checksCount);
+      } else {
+        setStkPending({
+          reference: data.reference,
+          phone: data.phone,
+          amountKes: data.amountKes,
+          checksCount: data.checksCount,
+          displayText: data.displayText,
+          pollCount: 0,
+        });
+      }
+    } catch (err: any) {
+      setError(err.message || 'Unable to send M-Pesa STK prompt. Please check your number.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStartCardFallback = async () => {
     setError(null);
     setSuccessNotice(null);
 
@@ -137,7 +291,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     if (!user) {
       const cleanEmail = guestEmail.trim() || DEFAULT_SKIP_LOGIN_EMAIL;
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        setError('Please enter a valid email address for the Paystack receipt before paying.');
+        setError('Please enter a valid email address for the Paystack card receipt.');
         return;
       }
       effectiveEmail = cleanEmail;
@@ -146,19 +300,18 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
     setLoading(true);
     try {
       const data = await initializePaystackPayment(
-        packCategory === 'bulk' ? activeBulkTier.checksGranted : activeSinglePack.checks,
+        totalChecksCount,
         effectiveEmail,
         packCategory === 'bulk' ? activeBulkTier.id : undefined,
         packCategory === 'single' ? activeSinglePack.id : undefined
       );
 
-      // Same-page redirect when standalone; inside an iframe use direct new-tab checkout card
       if (!isRunningInIframe()) {
         window.location.assign(data.authorization_url);
         return;
       }
 
-      setPendingTx({
+      setPendingCardTx({
         reference: data.reference,
         authorization_url: data.authorization_url,
         amountKes: data.amountKes,
@@ -166,60 +319,49 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
       });
       setLoading(false);
     } catch (err: any) {
-      setError(err.message || 'Failed to start Paystack payment.');
+      setError(err.message || 'Failed to initialize card checkout.');
       setLoading(false);
     }
   };
 
-  const handleManualVerify = async () => {
-    if (!pendingTx) return;
+  const handleManualVerify = async (reference: string, expectedChecks: number) => {
     setVerifying(true);
     setError(null);
 
     try {
-      const res = await verifyPaystackPayment(pendingTx.reference);
+      const res = await verifyPaystackPayment(reference, { allowPending: true });
       if (res.ok) {
-        if (res._sessionToken || res.guestToken) {
-          setStoredSessionToken(res._sessionToken || res.guestToken || null);
-        }
-        if (res.user && res.credits) {
-          onSessionCreated(res.user, res.credits);
-        } else if (res.credits) {
-          onCreditsUpdated(res.credits);
-        }
-        setSuccessNotice(
-          `Payment verified! +${res.checksAdded || pendingTx.checksCount} check(s) added to your account.`
+        handlePaymentConfirmed(res, expectedChecks);
+      } else if (res.pending) {
+        setError(
+          res.message ||
+            'M-Pesa prompt is still awaiting PIN entry on your phone. Approve the prompt and wait a moment.'
         );
-        setPendingTx(null);
-        fetchPaymentHistory()
-          .then((d) => {
-            setTransactions(d.transactions || []);
-            if (d.credits) onCreditsUpdated(d.credits, d.transactions);
-          })
-          .catch(() => {});
       }
     } catch (err: any) {
-      setError(err.message || 'Payment not confirmed yet. Complete checkout in Paystack and try again.');
+      setError(err.message || 'Payment not confirmed yet. Complete the M-Pesa prompt and try again.');
     } finally {
       setVerifying(false);
     }
   };
 
+  const isLocked = Boolean(stkPending || pendingCardTx);
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-xs">
-      <div className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]">
+      <div className="bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]">
         {/* Header */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0BA4DB] via-[#098EC0] to-[#0776A0] text-white flex items-center justify-between">
+        <div className="p-4 sm:p-5 bg-gradient-to-r from-[#16A34A] via-[#0F9D58] to-[#0BA4DB] text-white flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-white/15 border border-white/20">
-              <CreditCard className="w-5 h-5" />
+              <Smartphone className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-base sm:text-lg font-bold leading-tight">
-                {user ? 'Paystack Checkout' : 'Paystack Guest & Bulk Pass'}
+                {user ? 'Direct M-Pesa STK Top-Up' : 'Instant M-Pesa Check Pass'}
               </h3>
               <p className="text-xs text-white/90">
-                M-Pesa, Visa &amp; Mastercard &middot; Same-page secure checkout
+                Enter phone number only &middot; Instant M-Pesa STK prompt on your phone
               </p>
             </div>
           </div>
@@ -240,7 +382,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
             onClick={() => setActiveTab('buy')}
             className={`px-3 py-2 border-b-2 transition-colors cursor-pointer ${
               activeTab === 'buy'
-                ? 'border-[#0BA4DB] text-[#0BA4DB]'
+                ? 'border-[#16A34A] text-[#16A34A] dark:text-emerald-400'
                 : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -252,7 +394,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
               onClick={() => setActiveTab('history')}
               className={`px-3 py-2 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
                 activeTab === 'history'
-                  ? 'border-[#0BA4DB] text-[#0BA4DB]'
+                  ? 'border-[#16A34A] text-[#16A34A] dark:text-emerald-400'
                   : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -268,7 +410,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
               <div className="min-w-0">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {user.isGuest ? 'Paid Pass' : 'Account'}:{' '}
+                  {user.isGuest ? 'M-Pesa Pass' : 'Account'}:{' '}
                   <strong className="text-slate-800 dark:text-slate-200">{user.email}</strong>
                 </div>
                 <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">
@@ -313,35 +455,16 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                     Paystack Secret Key Required
                   </div>
                   <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                    Configure <code className="font-mono font-bold">PAYSTACK_SECRET_KEY</code> on the server to process live KES payments.
+                    Configure <code className="font-mono font-bold">PAYSTACK_SECRET_KEY</code> on the server to process live KES M-Pesa STK Push payments.
                   </p>
                 </div>
               )}
 
-              {/* Guest email input */}
-              {!user && !pendingTx && (
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Your Email (For Paystack Receipt)
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      value={guestEmail}
-                      onChange={(e) => setGuestEmail(e.target.value)}
-                      placeholder="mwashcyber@gmail.com"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#0BA4DB]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Category Toggle: Individual Checks vs Bulk Processing Packs */}
+              {/* Category Toggle: Check Packs vs Bulk Tiers */}
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
                 <button
                   type="button"
-                  disabled={Boolean(pendingTx)}
+                  disabled={isLocked}
                   onClick={() => setPackCategory('single')}
                   className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     packCategory === 'single'
@@ -350,11 +473,11 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                   }`}
                 >
                   <CreditCard className="w-3.5 h-3.5" />
-                  <span>Single Checks</span>
+                  <span>Check Packs (2–250)</span>
                 </button>
                 <button
                   type="button"
-                  disabled={Boolean(pendingTx)}
+                  disabled={isLocked}
                   onClick={() => setPackCategory('bulk')}
                   className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     packCategory === 'bulk'
@@ -363,13 +486,13 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>Bulk Pricing</span>
+                  <span>Bulk Pricing (Up to 1,000)</span>
                 </button>
               </div>
 
               {packCategory === 'single' ? (
                 <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {singlePacks.map((opt) => {
                       const isSelected = selectedPackId === opt.id;
                       const perCheck = (opt.amountKes / opt.checks).toFixed(2).replace(/\.00$/, '');
@@ -377,29 +500,29 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                         <button
                           key={opt.id}
                           type="button"
-                          disabled={Boolean(pendingTx)}
+                          disabled={isLocked}
                           onClick={() => setSelectedPackId(opt.id)}
                           className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
                             isSelected
-                              ? 'border-[#0BA4DB] bg-sky-50/70 dark:bg-sky-950/30 ring-2 ring-[#0BA4DB]/25'
-                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+                              ? 'border-[#16A34A] bg-emerald-50/70 dark:bg-emerald-950/30 ring-2 ring-[#16A34A]/25'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="font-bold text-slate-900 dark:text-white text-sm">
-                              {opt.checks} Check{opt.checks === 1 ? '' : 's'}
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
+                              {opt.checks} Checks
                             </span>
                             {opt.badge && (
-                              <span className="text-[10px] font-extrabold text-[#0BA4DB] uppercase tracking-wide">
+                              <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
                                 {opt.badge}
                               </span>
                             )}
                           </div>
-                          <div className="text-base font-black text-[#0BA4DB] tabular-nums mt-0.5">
+                          <div className="text-base font-black text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
                             KSh {opt.amountKes.toLocaleString()}
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {opt.label} &middot; ~KSh {perCheck}/check
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {opt.label} &middot; KSh {perCheck}/chk
                           </div>
                         </button>
                       );
@@ -407,14 +530,14 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={Boolean(pendingTx)}
+                    disabled={isLocked}
                     onClick={() => {
                       setPackCategory('bulk');
                       setSelectedBulkTierId(bulkTiers[0].id);
                     }}
                     className="w-full py-2 px-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#F6821F] flex items-center justify-between cursor-pointer transition-colors"
                   >
-                    <span>Need 50–1,000 checks? Save up to 75% with Bulk Pricing</span>
+                    <span>Processing 50–1,000 IDs in one CSV batch? Switch to Bulk Pricing</span>
                     <span className="font-bold text-[#F6821F]">From KSh 250 &rarr;</span>
                   </button>
                 </div>
@@ -429,7 +552,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                       <button
                         key={tier.id}
                         type="button"
-                        disabled={Boolean(pendingTx)}
+                        disabled={isLocked}
                         onClick={() => setSelectedBulkTierId(tier.id)}
                         className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                           isSelected
@@ -437,7 +560,7 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                             : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
                         }`}
                       >
-                        <div className="font-bold text-slate-900 dark:text-white text-sm">
+                        <div className="font-bold text-slate-900 dark:text-white text-sm tabular-nums">
                           {tier.checksGranted.toLocaleString()} Checks
                         </div>
                         <div className="text-base font-black text-[#F6821F] tabular-nums">
@@ -452,35 +575,82 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                 </div>
               )}
 
-              {/* Embedded Preview Redirect Fallback (No Popup) */}
-              {pendingTx ? (
+              {/* Active M-Pesa STK Push Waiting Card */}
+              {stkPending ? (
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2 text-sm">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>M-Pesa STK Prompt Sent</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                      {stkPending.reference}
+                    </span>
+                  </div>
+                  <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
+                    {stkPending.displayText}
+                  </p>
+                  <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-900/60 flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Phone: <strong className="font-mono text-slate-900 dark:text-white">{stkPending.phone}</strong>
+                    </span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                      KSh {stkPending.amountKes.toLocaleString()} ({stkPending.checksCount} checks)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleManualVerify(stkPending.reference, stkPending.checksCount)}
+                      disabled={verifying}
+                      className="flex-1 min-h-[44px] py-2.5 px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${verifying ? 'animate-spin' : ''}`} />
+                      <span>{verifying ? 'Checking M-Pesa...' : 'Confirm M-Pesa Payment'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStkPending(null);
+                        setError(null);
+                      }}
+                      className="min-h-[44px] py-2.5 px-3.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Change Phone
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 text-center">
+                    Auto-checking every few seconds — credits unlock immediately once you enter your M-Pesa PIN.
+                  </div>
+                </div>
+              ) : pendingCardTx ? (
                 <div className="p-4 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
                       <Sparkles className="w-4 h-4 text-[#0BA4DB]" />
-                      <span>Paystack Checkout Ready</span>
+                      <span>Card / Bank Checkout Ready</span>
                     </span>
                     <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                      {pendingTx.reference}
+                      {pendingCardTx.reference}
                     </span>
                   </div>
                   <p className="text-[11px] text-sky-800 dark:text-sky-300">
-                    Continue to Paystack to pay <strong>KSh {pendingTx.amountKes.toLocaleString()}</strong> for{' '}
-                    <strong>{pendingTx.checksCount} check(s)</strong>, then tap Verify Payment.
+                    Complete payment of <strong>KSh {pendingCardTx.amountKes.toLocaleString()}</strong> for{' '}
+                    <strong>{pendingCardTx.checksCount} check(s)</strong>, then tap Verify Payment.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <a
-                      href={pendingTx.authorization_url}
+                      href={pendingCardTx.authorization_url}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex-1 py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300 font-bold flex items-center justify-center gap-1.5"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Continue to Paystack</span>
+                      <span>Open Paystack</span>
                     </a>
                     <button
                       type="button"
-                      onClick={handleManualVerify}
+                      onClick={() => void handleManualVerify(pendingCardTx.reference, pendingCardTx.checksCount)}
                       disabled={verifying}
                       className="flex-1 py-2.5 px-3 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
@@ -490,38 +660,104 @@ export const PaystackModal: React.FC<PaystackModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleStartCheckout}
-                  disabled={loading}
-                  id="paystack-pay-btn"
-                  className="w-full min-h-[46px] py-3.5 px-5 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
-                >
-                  {loading ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Redirecting to Paystack...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Smartphone className="w-4 h-4" />
-                      <span>
-                        Pay KSh {totalKes.toLocaleString()} ({totalChecksLabel})
-                      </span>
-                    </>
-                  )}
-                </button>
+                <form onSubmit={handleSendStkPush} className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="mpesa-stk-phone-input"
+                      className="block font-bold text-slate-800 dark:text-slate-200 mb-1.5"
+                    >
+                      M-Pesa Phone Number (STK Push Only)
+                    </label>
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="mpesa-stk-phone-input"
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                        value={mpesaPhone}
+                        onChange={(e) => setMpesaPhone(e.target.value)}
+                        placeholder="e.g. 0712 345 678 or 0112 345 678"
+                        className="w-full pl-9 pr-3 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-[#16A34A]"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    id="paystack-pay-btn"
+                    className="w-full min-h-[48px] py-3.5 px-5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                  >
+                    {loading ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        <span>Sending M-Pesa STK Prompt...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Smartphone className="w-4 h-4" />
+                        <span>
+                          Pay KSh {totalKes.toLocaleString()} via M-Pesa ({totalChecksLabel})
+                        </span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* Optional secondary Card / Bank Checkout toggle */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCardFallback((prev) => !prev)}
+                      className="w-full py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <span>Prefer Visa / Mastercard / Bank Checkout?</span>
+                      {showCardFallback ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {showCardFallback && (
+                      <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                        {!user && (
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                              Email for Card Receipt
+                            </label>
+                            <div className="relative">
+                              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="email"
+                                value={guestEmail}
+                                onChange={(e) => setGuestEmail(e.target.value)}
+                                placeholder="mwashcyber@gmail.com"
+                                className="w-full pl-8 pr-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-xs"
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleStartCardFallback()}
+                          disabled={loading}
+                          className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-[#0BA4DB] hover:bg-[#098EC0] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Pay KSh {totalKes.toLocaleString()} with Card / Paystack</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </form>
               )}
 
               <div className="text-center text-[11px] text-slate-500 dark:text-slate-400">
-                Minimum payment: KSh {minAmountKes} ({minChecks} checks) &middot; Secured by Paystack (same-page redirect, no popups).
+                Minimum top-up: KSh {minAmountKes} ({minChecks} checks) &middot; Direct M-Pesa STK Push powered by Paystack.
               </div>
             </>
           ) : (
             <div className="space-y-2.5">
               {transactions.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  No Paystack transactions yet.
+                  No payment transactions yet.
                 </div>
               ) : (
                 transactions.map((tx) => (

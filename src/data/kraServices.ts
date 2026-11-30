@@ -10,7 +10,8 @@ export interface KraServiceItem {
     | 'Business & Compliance';
   price: string;
   priceAmount: number;
-  url: string;
+  turnaround: string;
+  requirements: string;
   quickAfterVerify?: boolean;
 }
 
@@ -28,7 +29,6 @@ export type KraServiceOrderSource =
   | 'services_portal'
   | 'invalid_pin_prompt';
 
-export const MWASH_SERVICES_URL = 'https://kraservices.mwashcyber.co.ke';
 export const WHATSAPP_NUMBER = '254707637143';
 
 export const NEW_KRA_PIN_SERVICE: KraServiceItem = {
@@ -40,7 +40,8 @@ export const NEW_KRA_PIN_SERVICE: KraServiceItem = {
   category: 'KRA PIN & Registration',
   price: 'KES 200',
   priceAmount: 200,
-  url: `${MWASH_SERVICES_URL}/services/kra-pin-registration`,
+  turnaround: '15 – 30 mins',
+  requirements: 'National ID / Passport + Active Email & Phone',
   quickAfterVerify: false,
 };
 
@@ -54,7 +55,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA PIN & Registration',
     price: 'KES 100',
     priceAmount: 100,
-    url: `${MWASH_SERVICES_URL}/services/kra-email-change`,
+    turnaround: '15 – 45 mins',
+    requirements: 'KRA PIN + New Email Address + National ID',
     quickAfterVerify: true,
   },
   {
@@ -66,7 +68,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA PIN & Registration',
     price: 'KES 100',
     priceAmount: 100,
-    url: `${MWASH_SERVICES_URL}/services/kra-pin-reprint`,
+    turnaround: '10 – 20 mins',
+    requirements: 'KRA PIN or National ID Number',
     quickAfterVerify: true,
   },
   {
@@ -78,7 +81,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA Returns & Filing',
     price: 'KES 100',
     priceAmount: 100,
-    url: `${MWASH_SERVICES_URL}/services/kra-nil-returns`,
+    turnaround: '10 – 20 mins',
+    requirements: 'KRA PIN + Return Period / Year',
     quickAfterVerify: true,
   },
   {
@@ -90,7 +94,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA Returns & Filing',
     price: 'KES 200',
     priceAmount: 200,
-    url: `${MWASH_SERVICES_URL}/services/kra-p9-returns`,
+    turnaround: '20 – 45 mins',
+    requirements: 'KRA PIN + Employer P9 Form / Details',
     quickAfterVerify: true,
   },
   {
@@ -102,7 +107,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA Compliance',
     price: 'KES 100',
     priceAmount: 100,
-    url: `${MWASH_SERVICES_URL}/services/kra-tcc`,
+    turnaround: '15 – 45 mins',
+    requirements: 'KRA PIN + Reason (Job / Tender / License)',
     quickAfterVerify: true,
   },
   {
@@ -114,7 +120,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA Returns & Filing',
     price: 'KES 500',
     priceAmount: 500,
-    url: `${MWASH_SERVICES_URL}/services/kra-monthly-returns`,
+    turnaround: 'Same Day',
+    requirements: 'Business KRA PIN + Sales/Payroll Schedule',
     quickAfterVerify: false,
   },
   {
@@ -126,7 +133,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'KRA Compliance',
     price: 'KES 500',
     priceAmount: 500,
-    url: `${MWASH_SERVICES_URL}/services/kra-waiver`,
+    turnaround: 'Same Day',
+    requirements: 'KRA PIN + Ledger / Penalty Details',
     quickAfterVerify: false,
   },
   {
@@ -138,7 +146,8 @@ export const MWASH_KRA_SERVICES: KraServiceItem[] = [
     category: 'Business & Compliance',
     price: 'KES 1,000',
     priceAmount: 1000,
-    url: `${MWASH_SERVICES_URL}/services/kra-etims`,
+    turnaround: 'Same Day',
+    requirements: 'Business / Individual KRA PIN + Phone + Business Name',
     quickAfterVerify: false,
   },
   NEW_KRA_PIN_SERVICE,
@@ -151,7 +160,7 @@ export function buildWhatsAppOrderUrl(
 ): string {
   const list = Array.isArray(services) ? services : [services];
   const lines: string[] = [
-    'Hello Mwash Cyber, I would like to order the following KRA service(s):',
+    'Hello Mwash Cyber, I would like to follow up on my KRA service order:',
   ];
 
   if (list.length > 0) {

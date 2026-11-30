@@ -46,7 +46,7 @@ export const API_KEY_ANNUAL_PRICE_KES = Math.max(
 );
 
 export interface SingleCheckPack {
-  id: 'pack_2' | 'pack_6' | 'pack_15';
+  id: 'pack_2' | 'pack_6' | 'pack_15' | 'pack_45' | 'pack_100' | 'pack_250';
   checks: number;
   amountKes: number;
   label: string;
@@ -73,6 +73,26 @@ export const SINGLE_CHECK_PACKS: SingleCheckPack[] = [
     amountKes: 100,
     label: 'Daily Cyber Cafe Pack',
     badge: 'Popular',
+  },
+  {
+    id: 'pack_45',
+    checks: 45,
+    amountKes: 250,
+    label: 'Standard Value Pack',
+  },
+  {
+    id: 'pack_100',
+    checks: 100,
+    amountKes: 500,
+    label: 'Business Pack',
+    badge: 'Best Value',
+  },
+  {
+    id: 'pack_250',
+    checks: 250,
+    amountKes: 1000,
+    label: 'Agency Pack',
+    badge: 'Max Savings',
   },
 ];
 
@@ -157,6 +177,8 @@ export interface UserRecord {
   freeChecksRevokedReason?: string;
   adminAwardedChecks?: number;
   freeBalanceUpdatedAt?: string;
+  signupIp?: string;
+  lastIp?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -259,6 +281,7 @@ export interface ServiceOrderRecord {
   userSub?: string;
   customerName?: string;
   customerEmail?: string;
+  customerPhone?: string;
   pin?: string;
   taxpayerName?: string;
   idNumber?: string;
@@ -266,7 +289,8 @@ export interface ServiceOrderRecord {
   totalKes: number;
   note?: string;
   source: 'post_verify' | 'invalid_pin_prompt' | 'services_portal';
-  status: 'forwarded_whatsapp';
+  orderChannel?: 'online' | 'whatsapp';
+  status: 'online_submitted' | 'forwarded_whatsapp' | 'completed';
   ip?: string;
   deviceType?: 'mobile' | 'desktop' | 'pwa';
   createdAt: string;
@@ -1696,17 +1720,94 @@ export function hydrateUserFromSession(session: SessionPayload): UserRecord {
   return hydrated;
 }
 
+function normalizeTrackableIp(ip?: string): string {
+  const raw = (ip || '').trim().replace(/^::ffff:/i, '');
+  if (
+    !raw ||
+    raw === 'unknown' ||
+    raw === '::1' ||
+    raw === '127.0.0.1' ||
+    raw === '0.0.0.0' ||
+    raw === 'localhost'
+  ) {
+    return '';
+  }
+  return raw;
+}
+
+function findNonGuestAccountsMatchingIp(
+  cleanIp: string,
+  excludeEmail?: string,
+  excludeSub?: string
+): string[] {
+  if (!cleanIp) return [];
+  const excludeKey = normalizeEmailForIdentity(excludeEmail);
+  const matchingEmails = new Set<string>();
+
+  const subsByIp = new Set<string>();
+  const emailKeysByIp = new Set<string>();
+
+  for (const v of Object.values(db.visitors || {})) {
+    const vIp = normalizeTrackableIp(v.ip);
+    if (vIp !== cleanIp) continue;
+    if (v.userSub && !v.userSub.startsWith('guest:')) subsByIp.add(v.userSub);
+    const ek = normalizeEmailForIdentity(v.email);
+    if (ek && v.accountType === 'registered') emailKeysByIp.add(ek);
+  }
+
+  for (const ev of db.systemEvents || []) {
+    const evIp = normalizeTrackableIp(ev.ip);
+    if (evIp !== cleanIp) continue;
+    if (ev.userSub && !ev.userSub.startsWith('guest:')) subsByIp.add(ev.userSub);
+    const ek = normalizeEmailForIdentity(ev.email);
+    if (ek && ev.accountType === 'registered') emailKeysByIp.add(ek);
+  }
+
+  for (const u of Object.values(db.users || {})) {
+    if (!u || u.isGuest) continue;
+    if (excludeSub && (u.sub === excludeSub || u.linkedSubs?.includes(excludeSub))) continue;
+    const uEmailKey = normalizeEmailForIdentity(u.email);
+    if (excludeKey && uEmailKey && uEmailKey === excludeKey) continue;
+    if (isAdminEmail(u.email)) continue;
+
+    const uSignupIp = normalizeTrackableIp(u.signupIp);
+    const uLastIp = normalizeTrackableIp(u.lastIp);
+    const matchedDirect = uSignupIp === cleanIp || uLastIp === cleanIp;
+    const matchedSub =
+      subsByIp.has(u.sub) || (Array.isArray(u.linkedSubs) && u.linkedSubs.some((ls) => subsByIp.has(ls)));
+    const matchedEmail = Boolean(uEmailKey && emailKeysByIp.has(uEmailKey));
+
+    if (matchedDirect || matchedSub || matchedEmail) {
+      matchingEmails.add(u.email || u.sub);
+    }
+  }
+
+  // Also catch cases where a registered email exists on that IP in event history before user object sync
+  for (const ek of emailKeysByIp) {
+    if (excludeKey && ek === excludeKey) continue;
+    const ledger = db.emailFreeLedger?.[ek];
+    if (ledger) {
+      matchingEmails.add(ek);
+    }
+  }
+
+  return Array.from(matchingEmails);
+}
+
 export function upsertLoginUser(profile: {
   sub: string;
   email: string;
   name?: string;
   picture?: string;
+  ip?: string;
 }): UserRecord {
   consolidateUsersByEmail(false);
 
   const now = new Date().toISOString();
+  const cleanIp = normalizeTrackableIp(profile.ip);
   const existing = findCanonicalLoginUser(profile.sub, profile.email);
 
+  // IMPORTANT: Never alter free/paid balances or revoke free checks on pre-existing users.
   if (existing) {
     const linked = new Set<string>([existing.sub, ...(existing.linkedSubs || []), profile.sub]);
     existing.linkedSubs = Array.from(linked);
@@ -1716,6 +1817,10 @@ export function upsertLoginUser(profile: {
     existing.name = profile.name || existing.name;
     if (profile.picture) existing.picture = profile.picture;
     existing.isGuest = false;
+    if (cleanIp) {
+      if (!existing.signupIp) existing.signupIp = cleanIp;
+      existing.lastIp = cleanIp;
+    }
     existing.updatedAt = now;
 
     const emailKey = normalizeEmailForIdentity(existing.email || profile.email);
@@ -1740,12 +1845,21 @@ export function upsertLoginUser(profile: {
 
   const emailKey = normalizeEmailForIdentity(profile.email);
   const priorLedger = emailKey ? db.emailFreeLedger?.[emailKey] : undefined;
+
+  let ipDuplicateAccounts: string[] = [];
+  if (!priorLedger && cleanIp && !isAdminEmail(profile.email)) {
+    ipDuplicateAccounts = findNonGuestAccountsMatchingIp(cleanIp, profile.email, profile.sub);
+  }
+  const shouldWithholdNewUserFreeChecks = !priorLedger && ipDuplicateAccounts.length > 0;
+
   const startingFreeChecks = priorLedger
     ? priorLedger.freeChecksRevoked
       ? 0
       : hasAdminManagedFreeBalance(priorLedger)
       ? Math.max(0, priorLedger.freeChecksRemaining)
       : Math.max(0, Math.min(FREE_CHECKS_ALLOWANCE, priorLedger.freeChecksRemaining))
+    : shouldWithholdNewUserFreeChecks
+    ? 0
     : FREE_CHECKS_ALLOWANCE;
 
   const created: UserRecord = {
@@ -1759,12 +1873,18 @@ export function upsertLoginUser(profile: {
     paidChecksRemaining: 0,
     totalChecksUsed: priorLedger?.totalChecksUsed || 0,
     creditedRefs: [],
-    duplicateSuspected: priorLedger?.duplicateSuspected,
-    freeChecksRevoked: priorLedger?.freeChecksRevoked,
-    freeChecksRevokedAt: priorLedger?.freeChecksRevokedAt,
-    freeChecksRevokedReason: priorLedger?.freeChecksRevokedReason,
+    duplicateSuspected: priorLedger?.duplicateSuspected || shouldWithholdNewUserFreeChecks || undefined,
+    freeChecksRevoked: priorLedger?.freeChecksRevoked || shouldWithholdNewUserFreeChecks || undefined,
+    freeChecksRevokedAt: priorLedger?.freeChecksRevokedAt || (shouldWithholdNewUserFreeChecks ? now : undefined),
+    freeChecksRevokedReason:
+      priorLedger?.freeChecksRevokedReason ||
+      (shouldWithholdNewUserFreeChecks
+        ? `Free checks automatically withheld: IP ${cleanIp} already used by another account (${ipDuplicateAccounts.slice(0, 2).join(', ')}).`
+        : undefined),
     adminAwardedChecks: priorLedger?.adminAwardedChecks,
-    freeBalanceUpdatedAt: priorLedger?.freeBalanceUpdatedAt,
+    freeBalanceUpdatedAt: priorLedger?.freeBalanceUpdatedAt || (shouldWithholdNewUserFreeChecks ? now : undefined),
+    signupIp: cleanIp || undefined,
+    lastIp: cleanIp || undefined,
     createdAt: priorLedger?.claimedAt || now,
     updatedAt: now,
   };
@@ -2759,6 +2879,9 @@ export function deleteUserActivityLog(sub: string, id: string): boolean {
 export function recordServiceOrder(params: {
   visitorId: string;
   user?: Pick<UserRecord, 'sub' | 'email' | 'name' | 'isGuest'> | null;
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
   pin?: string;
   taxpayerName?: string;
   idNumber?: string;
@@ -2766,6 +2889,7 @@ export function recordServiceOrder(params: {
   totalKes: number;
   note?: string;
   source: ServiceOrderRecord['source'];
+  orderChannel?: 'online' | 'whatsapp';
   ip?: string;
   deviceType?: 'mobile' | 'desktop' | 'pwa';
 }): { order: ServiceOrderRecord; notification: AdminNotificationRecord } {
@@ -2774,7 +2898,11 @@ export function recordServiceOrder(params: {
   const cleanPin = (params.pin || '').trim().toUpperCase().slice(0, 16) || undefined;
   const cleanId = (params.idNumber || '').trim().slice(0, 32) || undefined;
   const cleanTaxpayerName = (params.taxpayerName || '').trim().slice(0, 140) || undefined;
+  const cleanCustomerName = (params.customerName || '').trim().slice(0, 140) || undefined;
+  const cleanCustomerEmail = (params.customerEmail || '').trim().slice(0, 160) || undefined;
+  const cleanCustomerPhone = (params.customerPhone || '').trim().slice(0, 32) || undefined;
   const cleanNote = (params.note || '').trim().slice(0, 500) || undefined;
+  const channel: 'online' | 'whatsapp' = params.orderChannel === 'whatsapp' ? 'whatsapp' : 'online';
 
   const cleanServices: ServiceOrderLineItem[] = (Array.isArray(params.services) ? params.services : [])
     .slice(0, 20)
@@ -2794,8 +2922,9 @@ export function recordServiceOrder(params: {
     id: `svc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     visitorId: cleanVid,
     userSub: params.user?.sub,
-    customerName: params.user?.name || cleanTaxpayerName || 'Customer',
-    customerEmail: params.user?.email,
+    customerName: cleanCustomerName || params.user?.name || cleanTaxpayerName || 'Customer',
+    customerEmail: cleanCustomerEmail || params.user?.email,
+    customerPhone: cleanCustomerPhone,
     pin: cleanPin,
     taxpayerName: cleanTaxpayerName,
     idNumber: cleanId,
@@ -2803,7 +2932,8 @@ export function recordServiceOrder(params: {
     totalKes: computedTotal,
     note: cleanNote,
     source: params.source,
-    status: 'forwarded_whatsapp',
+    orderChannel: channel,
+    status: channel === 'online' ? 'online_submitted' : 'forwarded_whatsapp',
     ip: params.ip,
     deviceType: params.deviceType || 'desktop',
     createdAt: nowIso,
@@ -2826,20 +2956,21 @@ export function recordServiceOrder(params: {
       ? 'After PIN Verify'
       : 'Services Portal';
 
-  const actorLabel = order.customerEmail || order.customerName || 'Visitor';
+  const actorLabel = order.customerPhone || order.customerEmail || order.customerName || 'Visitor';
   const targetLabel = cleanPin || cleanId || 'No PIN';
+  const channelLabel = channel === 'online' ? 'Online Order' : 'WhatsApp';
 
   const notification = recordAdminNotification({
     type: 'service_order',
     title:
       order.source === 'invalid_pin_prompt'
-        ? 'New KRA PIN Order (WhatsApp)'
-        : 'KRA Service Order (WhatsApp)',
+        ? `New KRA PIN Order (${channelLabel})`
+        : `KRA Service Order (${channelLabel})`,
     message: `${actorLabel} ordered ${serviceSummary} (${targetLabel}) · KES ${computedTotal.toLocaleString()} [${sourceLabel}]`,
     actorName: order.customerName,
     actorEmail: order.customerEmail,
     actorSub: order.userSub,
-    input: cleanPin || cleanId,
+    input: cleanPin || cleanId || order.customerPhone,
     status: `KES ${computedTotal}`,
   });
 
@@ -3042,11 +3173,14 @@ export function getAdminOverviewData() {
   for (const ev of db.systemEvents) {
     recordIpLink(ev.ip, ev.userSub, ev.email);
   }
+  for (const u of Object.values(db.users)) {
+    recordIpLink(u.lastIp || u.signupIp, u.sub, u.email);
+  }
 
   const users = Object.values(db.users)
     .map((u) => {
       const normEmail = normalizeEmailForIdentity(u.email) || (u.email || '').trim().toLowerCase();
-      let lastIp = ipBySub.get(u.sub);
+      let lastIp = normalizeTrackableIp(u.lastIp) || normalizeTrackableIp(u.signupIp) || ipBySub.get(u.sub);
       if (!lastIp && Array.isArray(u.linkedSubs)) {
         for (const ls of u.linkedSubs) {
           if (ipBySub.get(ls)) {

@@ -25,6 +25,7 @@ import {
   Plus,
   FileSpreadsheet,
   FileText,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   AdminOverviewResponse,
@@ -65,7 +66,10 @@ import {
   exportAdminUsersToCsv,
   exportAdminUsersToExcel,
   exportAdminUsersToPdf,
+  preloadPdfBrandLogo,
 } from '../utils/exportUtils';
+import { AdminExportConfig, AdminExportModal } from './AdminExportModal';
+import { AdminFinancialReports } from './AdminFinancialReports';
 import {
   AuditFilterBar,
   AuditPaginationBar,
@@ -123,6 +127,7 @@ type AdminSubTab =
   | 'importTest'
   | 'stationTest'
   | 'apiKeys'
+  | 'financials'
   | 'orders'
   | 'users'
   | 'licenses'
@@ -260,6 +265,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     'Duplicate email / multiple accounts created to abuse free checks'
   );
   const [blockCustomReason, setBlockCustomReason] = useState<string>('');
+  const [exportModalConfig, setExportModalConfig] = useState<AdminExportConfig<any> | null>(null);
+
+  useEffect(() => {
+    preloadPdfBrandLogo();
+  }, []);
 
   const loadOverview = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -505,6 +515,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return (
         (o.customerName || '').toLowerCase().includes(query) ||
         (o.customerEmail || '').toLowerCase().includes(query) ||
+        (o.customerPhone || '').toLowerCase().includes(query) ||
+        (o.orderChannel || '').toLowerCase().includes(query) ||
         (o.pin || '').toLowerCase().includes(query) ||
         (o.idNumber || '').toLowerCase().includes(query) ||
         (o.taxpayerName || '').toLowerCase().includes(query) ||
@@ -922,6 +934,663 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSubTab('userLogs');
   };
 
+  const openOrdersExportModal = (initialPresetId = 'table') => {
+    const allOrders = data?.overview.orders ?? [];
+    setExportModalConfig({
+      datasetLabel: 'Orders & Paystack Payments',
+      defaultTitle: 'Paystack Payment Orders Audit Report',
+      filenamePrefix: 'KRA_Payment_Orders',
+      sheetName: 'Payment Orders',
+      allRows: allOrders,
+      tableFilteredRows: filteredOrders,
+      currentPageRows: paginatedOrders.pageItems,
+      initialPresetId,
+      initialFormat: 'pdf',
+      initialFromDate: orderFromDate,
+      initialToDate: orderToDate,
+      initialSearch: orderSearch,
+      getRowTimestampMs: (o) => parseAuditTimestamp(o.createdAt, o.verifiedAt),
+      getRowSearchText: (o) =>
+        [o.reference, o.email, o.purchaseType, o.channel, o.targetDomain, o.apiKeyLabel, o.status]
+          .filter(Boolean)
+          .join(' '),
+      getRowAmountKes: (o) => o.amountKes || 0,
+      presets: [
+        {
+          id: 'table',
+          label: 'Current Table View',
+          description: `Uses the active table filters (${filteredOrders.length} order(s)).`,
+          source: 'tableFiltered',
+          suggestedTitle: 'Paystack Payment Orders Audit Report',
+        },
+        {
+          id: 'paid_only',
+          label: 'Completed / Paid Only',
+          description: 'Exports only verified completed payments (status = SUCCESS).',
+          source: 'all',
+          predicate: (o) => o.status === 'success',
+          suggestedTitle: 'Completed Paystack Payments Audit Report',
+        },
+        {
+          id: 'pending_only',
+          label: 'Pending Payments Only',
+          description: 'Exports only awaiting/pending Paystack checkouts.',
+          source: 'all',
+          predicate: (o) => o.status === 'pending',
+          suggestedTitle: 'Pending Paystack Payments Report',
+        },
+        {
+          id: 'failed_only',
+          label: 'Failed Payments Only',
+          description: 'Exports only failed or abandoned payments.',
+          source: 'all',
+          predicate: (o) => o.status === 'failed',
+          suggestedTitle: 'Failed Paystack Payments Report',
+        },
+        {
+          id: 'check_packs',
+          label: 'Paid Check Packs Only',
+          description: 'Completed single & bulk check purchases only.',
+          source: 'all',
+          predicate: (o) =>
+            o.status === 'success' &&
+            (o.purchaseType === 'checks' || o.purchaseType === 'bulk_tier'),
+          suggestedTitle: 'Paid Check Packs Revenue Report',
+        },
+        {
+          id: 'keys_licenses',
+          label: 'API Keys & Licenses Only',
+          description: 'Paid Developer API Keys and Clone Licenses only.',
+          source: 'all',
+          predicate: (o) =>
+            o.status === 'success' &&
+            (o.purchaseType === 'api_key' || o.purchaseType === 'site_license'),
+          suggestedTitle: 'Paid API Keys & Clone Licenses Report',
+        },
+        {
+          id: 'current_page',
+          label: 'Current Page Only',
+          description: `Exports the ${paginatedOrders.pageItems.length} rows on this page.`,
+          source: 'currentPage',
+          suggestedTitle: 'Paystack Payment Orders (Page Selection)',
+        },
+        {
+          id: 'all_records',
+          label: 'All Payment Records',
+          description: `All ${allOrders.length} recorded transactions.`,
+          source: 'all',
+          suggestedTitle: 'All Paystack Payment Transactions Report',
+        },
+      ],
+      columns: [
+        { key: 'reference', header: 'Reference', weight: 1.45, getValue: (o) => o.reference },
+        { key: 'email', header: 'Customer Email', weight: 1.8, getValue: (o) => o.email },
+        {
+          key: 'type',
+          header: 'Purchase Type',
+          weight: 1.45,
+          getValue: (o) =>
+            o.purchaseType === 'site_license'
+              ? `Clone License (${o.targetDomain || 'custom'})`
+              : o.purchaseType === 'api_key'
+              ? `API Key (${o.apiKeyLabel || '1 Yr'})`
+              : `${o.checksCount} Check(s)`,
+        },
+        {
+          key: 'checks',
+          header: 'Checks Granted',
+          weight: 0.85,
+          defaultSelected: false,
+          getValue: (o) => o.checksCount,
+        },
+        {
+          key: 'amount',
+          header: 'Amount (KES)',
+          weight: 0.95,
+          getValue: (o) => o.amountKes,
+          getPdfValue: (o) => `KES ${o.amountKes.toLocaleString()}`,
+        },
+        { key: 'status', header: 'Status', weight: 0.85, getValue: (o) => o.status.toUpperCase() },
+        { key: 'channel', header: 'Channel', weight: 0.85, getValue: (o) => o.channel || '-' },
+        {
+          key: 'createdAt',
+          header: 'Date',
+          weight: 1.35,
+          getValue: (o) => new Date(o.createdAt).toLocaleString(),
+        },
+        {
+          key: 'verifiedAt',
+          header: 'Verified At',
+          weight: 1.3,
+          defaultSelected: false,
+          getValue: (o) => (o.verifiedAt ? new Date(o.verifiedAt).toLocaleString() : '-'),
+        },
+      ],
+      buildSummaryMetrics: (rows) => {
+        const paid = rows.filter((r) => r.status === 'success');
+        const pending = rows.filter((r) => r.status === 'pending').length;
+        const paidRev = paid.reduce((s, r) => s + (r.amountKes || 0), 0);
+        const totalRev = rows.reduce((s, r) => s + (r.amountKes || 0), 0);
+        const checksGranted = paid.reduce((s, r) => s + (r.checksCount || 0), 0);
+        return [
+          { label: 'Exported Orders', value: `${rows.length}`, accent: 'slate' },
+          {
+            label: 'Completed Revenue',
+            value: `KES ${(paid.length ? paidRev : totalRev).toLocaleString()}`,
+            accent: 'emerald',
+          },
+          { label: 'Paid / Pending', value: `${paid.length} paid / ${pending} pend`, accent: 'orange' },
+          { label: 'Checks Granted', value: `${checksGranted.toLocaleString()}`, accent: 'sky' },
+        ];
+      },
+    });
+  };
+
+  const openServiceOrdersExportModal = () => {
+    setExportModalConfig({
+      datasetLabel: 'KRA Service Orders',
+      defaultTitle: 'KRA Service Orders Audit Report',
+      filenamePrefix: 'KRA_Service_Orders',
+      sheetName: 'Service Orders',
+      allRows: allServiceOrders,
+      tableFilteredRows: filteredServiceOrders,
+      currentPageRows: paginatedServiceOrders.pageItems,
+      initialPresetId: 'table',
+      initialFormat: 'pdf',
+      initialFromDate: serviceOrderFromDate,
+      initialToDate: serviceOrderToDate,
+      initialSearch: serviceOrderSearch,
+      getRowTimestampMs: (o) => parseAuditTimestamp(o.createdAt),
+      getRowSearchText: (o) =>
+        [
+          o.customerName,
+          o.customerEmail,
+          o.customerPhone,
+          o.orderChannel,
+          o.pin,
+          o.idNumber,
+          o.taxpayerName,
+          o.note,
+          ...(o.services || []).map((s) => `${s.shortLabel || ''} ${s.title || ''}`),
+        ]
+          .filter(Boolean)
+          .join(' '),
+      getRowAmountKes: (o) => o.totalKes || 0,
+      presets: [
+        {
+          id: 'table',
+          label: 'Current Table View',
+          description: `Matches active filters (${filteredServiceOrders.length} orders).`,
+          source: 'tableFiltered',
+        },
+        {
+          id: 'online_only',
+          label: 'Online Orders Only',
+          description: 'Orders submitted directly inside the online portal.',
+          source: 'all',
+          predicate: (o) => o.orderChannel === 'online' || o.status === 'online_submitted',
+          suggestedTitle: 'Online KRA Service Orders Report',
+        },
+        {
+          id: 'whatsapp_only',
+          label: 'WhatsApp Orders Only',
+          description: 'Orders forwarded via WhatsApp.',
+          source: 'all',
+          predicate: (o) =>
+            o.orderChannel === 'whatsapp' || (!o.orderChannel && o.status !== 'online_submitted'),
+          suggestedTitle: 'WhatsApp KRA Service Orders Report',
+        },
+        {
+          id: 'post_verify',
+          label: 'After PIN Verify Only',
+          source: 'all',
+          predicate: (o) => o.source === 'post_verify',
+          suggestedTitle: 'Post-Verification KRA Service Orders',
+        },
+        {
+          id: 'invalid_pin',
+          label: 'Invalid PIN Prompts Only',
+          source: 'all',
+          predicate: (o) => o.source === 'invalid_pin_prompt',
+          suggestedTitle: 'New PIN Assistance Orders Report',
+        },
+        {
+          id: 'portal',
+          label: 'Services Portal Only',
+          source: 'all',
+          predicate: (o) => o.source === 'services_portal',
+          suggestedTitle: 'Services Portal Orders Report',
+        },
+        { id: 'current_page', label: 'Current Page Only', source: 'currentPage' },
+        { id: 'all_records', label: 'All Service Orders', source: 'all' },
+      ],
+      columns: [
+        {
+          key: 'time',
+          header: 'Time',
+          weight: 1.2,
+          getValue: (o) => new Date(o.createdAt).toLocaleString(),
+        },
+        {
+          key: 'customer',
+          header: 'Customer',
+          weight: 1.4,
+          getValue: (o) =>
+            `${o.customerName || 'Customer'}${o.customerEmail ? ` (${o.customerEmail})` : ''}`,
+        },
+        {
+          key: 'phone',
+          header: 'Phone',
+          weight: 1.0,
+          getValue: (o) => o.customerPhone || '-',
+        },
+        { key: 'pin', header: 'PIN / ID', weight: 1.05, getValue: (o) => o.pin || o.idNumber || '-' },
+        {
+          key: 'services',
+          header: 'Ordered Services',
+          weight: 2.0,
+          getValue: (o) =>
+            (o.services || []).map((s) => `${s.shortLabel || s.title} (${s.priceAmount})`).join(', ') ||
+            'General KRA Assistance',
+        },
+        {
+          key: 'total',
+          header: 'Total (KES)',
+          weight: 0.85,
+          getValue: (o) => o.totalKes,
+          getPdfValue: (o) => `KES ${o.totalKes.toLocaleString()}`,
+        },
+        {
+          key: 'channel',
+          header: 'Channel',
+          weight: 0.8,
+          getValue: (o) =>
+            (o.orderChannel || (o.status === 'online_submitted' ? 'online' : 'whatsapp')).toUpperCase(),
+        },
+        { key: 'source', header: 'Source', weight: 0.85, getValue: (o) => o.source },
+        { key: 'note', header: 'Note', weight: 1.25, getValue: (o) => o.note || '-' },
+        { key: 'ip', header: 'IP Address', weight: 0.95, defaultSelected: false, getValue: (o) => o.ip || '-' },
+      ],
+      buildSummaryMetrics: (rows) => {
+        const totalKes = rows.reduce((s, o) => s + (o.totalKes || 0), 0);
+        return [
+          { label: 'Exported Orders', value: `${rows.length}`, accent: 'slate' },
+          { label: 'Total Service Value', value: `KES ${totalKes.toLocaleString()}`, accent: 'emerald' },
+        ];
+      },
+    });
+  };
+
+  const openUserLogsExportModal = () => {
+    setExportModalConfig({
+      datasetLabel: 'User Check Findings',
+      defaultTitle: 'Admin User Check Findings Audit Report',
+      filenamePrefix: 'KRA_User_Check_Findings',
+      sheetName: 'Check Findings',
+      allRows: allUserLogs,
+      tableFilteredRows: filteredUserLogs,
+      currentPageRows: paginatedUserLogs.pageItems,
+      initialPresetId: 'table',
+      initialFormat: 'pdf',
+      initialFromDate: userLogFromDate,
+      initialToDate: userLogToDate,
+      initialSearch: userLogSearch,
+      getRowTimestampMs: (l) => parseAuditTimestamp(l.createdAt, l.timestamp),
+      getRowSearchText: (l) =>
+        [l.userName, l.userEmail, l.input, l.pin, l.taxpayerName, l.resultTitle, l.resultDetail, l.mode]
+          .filter(Boolean)
+          .join(' '),
+      presets: [
+        { id: 'table', label: 'Current Table View', source: 'tableFiltered' },
+        {
+          id: 'success_only',
+          label: 'Verified / Success Only',
+          source: 'all',
+          predicate: (l) => Boolean(l.success),
+          suggestedTitle: 'Verified KRA Check Findings Report',
+        },
+        {
+          id: 'failed_only',
+          label: 'Failed / Invalid Only',
+          source: 'all',
+          predicate: (l) => !l.success,
+          suggestedTitle: 'Failed KRA Check Findings Report',
+        },
+        {
+          id: 'id_lookups',
+          label: 'ID Lookups Only',
+          source: 'all',
+          predicate: (l) => l.mode === 'id' || l.mode === 'pocket',
+          suggestedTitle: 'ID-to-PIN Check Findings Report',
+        },
+        {
+          id: 'pin_checks',
+          label: 'PIN & Obligations Only',
+          source: 'all',
+          predicate: (l) => l.mode === 'pin' || l.mode === 'obligations',
+          suggestedTitle: 'PIN & Obligations Check Findings Report',
+        },
+        { id: 'current_page', label: 'Current Page Only', source: 'currentPage' },
+        { id: 'all_records', label: 'All Findings', source: 'all' },
+      ],
+      columns: [
+        {
+          key: 'time',
+          header: 'Timestamp',
+          weight: 1.3,
+          getValue: (l) => (l.createdAt ? new Date(l.createdAt).toLocaleString() : l.timestamp),
+        },
+        {
+          key: 'user',
+          header: 'User / Email',
+          weight: 1.7,
+          getValue: (l) => `${l.userName || ''} (${l.userEmail || ''})`,
+        },
+        { key: 'tool', header: 'Tool', weight: 0.85, getValue: (l) => (l.mode || '').toUpperCase() },
+        { key: 'input', header: 'Input', weight: 1.05, getValue: (l) => l.input || '-' },
+        {
+          key: 'pinTaxpayer',
+          header: 'KRA PIN & Taxpayer',
+          weight: 1.75,
+          getValue: (l) => [l.pin, l.taxpayerName || l.resultTitle].filter(Boolean).join(' - ') || '-',
+        },
+        {
+          key: 'status',
+          header: 'Status',
+          weight: 0.85,
+          getValue: (l) => (l.success ? l.status || 'SUCCESS' : 'FAILED'),
+        },
+        {
+          key: 'detail',
+          header: 'Details',
+          weight: 1.75,
+          getValue: (l) => l.resultDetail || (l.obligations || []).join(', ') || '-',
+        },
+      ],
+      buildSummaryMetrics: (rows) => {
+        const ok = rows.filter((r) => r.success).length;
+        return [
+          { label: 'Exported Findings', value: `${rows.length}`, accent: 'slate' },
+          { label: 'Successful', value: `${ok}`, accent: 'emerald' },
+          { label: 'Failed', value: `${rows.length - ok}`, accent: 'orange' },
+        ];
+      },
+    });
+  };
+
+  const openVisitorsExportModal = () => {
+    const allVisitors = data?.overview.visitors ?? [];
+    setExportModalConfig({
+      datasetLabel: 'All Customers & Visitors',
+      defaultTitle: 'Customers & Visitors Audit Report',
+      filenamePrefix: 'KRA_All_Customers',
+      sheetName: 'Customers & Visitors',
+      allRows: allVisitors,
+      tableFilteredRows: filteredVisitors,
+      currentPageRows: paginatedVisitors.pageItems,
+      initialPresetId: 'table',
+      initialFormat: 'pdf',
+      initialFromDate: customerFromDate,
+      initialToDate: customerToDate,
+      initialSearch: customerSearch,
+      getRowTimestampMs: (v) => parseAuditTimestamp(v.lastSeenAt, v.firstSeenAt),
+      getRowSearchText: (v) =>
+        [v.name, v.email, v.ip, v.visitorId, v.lastAction, v.userAgent].filter(Boolean).join(' '),
+      presets: [
+        { id: 'table', label: 'Current Table View', source: 'tableFiltered' },
+        {
+          id: 'registered',
+          label: 'Signed-In Users Only',
+          source: 'all',
+          predicate: (v) => v.accountType === 'registered',
+          suggestedTitle: 'Signed-In Customers Report',
+        },
+        {
+          id: 'guest_paid',
+          label: 'Guest Paid Passes Only',
+          source: 'all',
+          predicate: (v) => v.accountType === 'guest_paid',
+          suggestedTitle: 'Guest Paid Customers Report',
+        },
+        {
+          id: 'active_checkers',
+          label: 'With Completed Checks',
+          source: 'all',
+          predicate: (v) => (v.checksCompleted || 0) > 0,
+          suggestedTitle: 'Customers With Completed Checks',
+        },
+        { id: 'current_page', label: 'Current Page Only', source: 'currentPage' },
+        { id: 'all_records', label: 'All Visitors', source: 'all' },
+      ],
+      columns: [
+        { key: 'name', header: 'Customer', weight: 1.4, getValue: (v) => v.name || 'Anonymous Visitor' },
+        { key: 'email', header: 'Email', weight: 1.8, getValue: (v) => v.email || '-' },
+        { key: 'type', header: 'Type', weight: 0.9, getValue: (v) => v.accountType },
+        {
+          key: 'ipDevice',
+          header: 'IP / Device',
+          weight: 1.35,
+          getValue: (v) => `${v.ip || '-'} (${v.deviceType || 'web'})`,
+        },
+        {
+          key: 'visitsChecks',
+          header: 'Visits / Checks',
+          weight: 1.05,
+          getValue: (v) => `${v.visitCount}v / ${v.checksCompleted}/${v.checksAttempted}c`,
+        },
+        { key: 'lastAction', header: 'Last Action', weight: 1.2, getValue: (v) => v.lastAction || 'visit' },
+        {
+          key: 'lastSeen',
+          header: 'Last Seen',
+          weight: 1.35,
+          getValue: (v) => new Date(v.lastSeenAt).toLocaleString(),
+        },
+      ],
+      buildSummaryMetrics: (rows) => [
+        { label: 'Exported Customers', value: `${rows.length}`, accent: 'slate' },
+        {
+          label: 'Signed-In',
+          value: `${rows.filter((r) => r.accountType === 'registered').length}`,
+          accent: 'emerald',
+        },
+        {
+          label: 'Checks Completed',
+          value: `${rows.reduce((s, r) => s + (r.checksCompleted || 0), 0)}`,
+          accent: 'orange',
+        },
+      ],
+    });
+  };
+
+  const openSystemEventsExportModal = () => {
+    const allEvents = data?.overview.systemEvents ?? [];
+    setExportModalConfig({
+      datasetLabel: 'System Audit Logs',
+      defaultTitle: 'Admin System Events Audit Report',
+      filenamePrefix: 'KRA_System_Events_Audit',
+      sheetName: 'System Audit Logs',
+      allRows: allEvents,
+      tableFilteredRows: filteredSystemEvents,
+      currentPageRows: paginatedSystemEvents.pageItems,
+      initialPresetId: 'table',
+      initialFormat: 'pdf',
+      initialFromDate: eventFromDate,
+      initialToDate: eventToDate,
+      initialSearch: eventSearch,
+      getRowTimestampMs: (ev) => parseAuditTimestamp(ev.createdAt, ev.timestamp),
+      getRowSearchText: (ev) =>
+        [ev.email, ev.name, ev.action, ev.input, ev.detail, ev.ip, ev.status, ev.visitorId]
+          .filter(Boolean)
+          .join(' '),
+      presets: [
+        { id: 'table', label: 'Current Table View', source: 'tableFiltered' },
+        {
+          id: 'payments_only',
+          label: 'Payments & API Keys Only',
+          source: 'all',
+          predicate: (ev) => ['payment', 'api_key', 'payment_prompt'].includes(ev.action),
+          suggestedTitle: 'Payment & API Key Events Audit Report',
+        },
+        {
+          id: 'checks_only',
+          label: 'KRA Checks Only',
+          source: 'all',
+          predicate: (ev) =>
+            [
+              'id',
+              'pin',
+              'obligations',
+              'vat_exemption',
+              'import_certificate',
+              'tax_station',
+              'bulk',
+              'pocket',
+              'api_check',
+            ].includes(ev.action),
+          suggestedTitle: 'KRA Check Activity Audit Report',
+        },
+        {
+          id: 'auth_only',
+          label: 'Logins & Logouts Only',
+          source: 'all',
+          predicate: (ev) => ['login', 'logout', 'auth_prompt'].includes(ev.action),
+          suggestedTitle: 'Authentication Events Audit Report',
+        },
+        { id: 'current_page', label: 'Current Page Only', source: 'currentPage' },
+        { id: 'all_records', label: 'All System Events', source: 'all' },
+      ],
+      columns: [
+        {
+          key: 'timestamp',
+          header: 'Timestamp',
+          weight: 1.3,
+          getValue: (ev) => (ev.createdAt ? new Date(ev.createdAt).toLocaleString() : ev.timestamp),
+        },
+        {
+          key: 'customer',
+          header: 'Customer / Email',
+          weight: 1.7,
+          getValue: (ev) => ev.email || ev.name || 'Anonymous Visitor',
+        },
+        { key: 'action', header: 'Action', weight: 0.95, getValue: (ev) => ev.action.toUpperCase() },
+        { key: 'input', header: 'Input', weight: 1.05, getValue: (ev) => ev.input || '-' },
+        { key: 'status', header: 'Status', weight: 0.8, getValue: (ev) => ev.status || 'logged' },
+        {
+          key: 'deviceIp',
+          header: 'Device / IP',
+          weight: 1.25,
+          getValue: (ev) => `${ev.deviceType || 'web'} / ${ev.ip || '-'}`,
+        },
+        { key: 'detail', header: 'Detail', weight: 2.0, getValue: (ev) => ev.detail || '-' },
+      ],
+      buildSummaryMetrics: (rows) => [
+        { label: 'Exported Events', value: `${rows.length}`, accent: 'slate' },
+        {
+          label: 'Success Status',
+          value: `${rows.filter((r) => (r.status || '').toLowerCase() === 'success').length}`,
+          accent: 'emerald',
+        },
+        {
+          label: 'Failed / Blocked',
+          value: `${
+            rows.filter((r) => ['failed', 'blocked', 'error'].includes((r.status || '').toLowerCase())).length
+          }`,
+          accent: 'orange',
+        },
+      ],
+    });
+  };
+
+  const openUsersExportModal = () => {
+    setExportModalConfig({
+      datasetLabel: 'User Accounts & Moderation',
+      defaultTitle: 'User Accounts & Moderation Audit Report',
+      filenamePrefix: 'KRA_User_Accounts_Audit',
+      sheetName: 'User Accounts',
+      allRows: allUsers,
+      tableFilteredRows: filteredUsers,
+      currentPageRows: paginatedUsers.pageItems,
+      initialPresetId: 'table',
+      initialFormat: 'pdf',
+      initialFromDate: userFromDate,
+      initialToDate: userToDate,
+      initialSearch: userSearch,
+      getRowTimestampMs: (u) => parseAuditTimestamp(u.updatedAt, u.createdAt),
+      getRowSearchText: (u) =>
+        [u.name, u.email, u.sub, u.lastIp, u.blockedReason, ...(u.sharedIpEmails || [])]
+          .filter(Boolean)
+          .join(' '),
+      presets: [
+        { id: 'table', label: 'Current Table View', source: 'tableFiltered' },
+        {
+          id: 'paid_credit_holders',
+          label: 'Paid Credit Holders Only',
+          source: 'all',
+          predicate: (u) => (u.paidChecksRemaining || 0) > 0,
+          suggestedTitle: 'Paid Credit Holder Accounts Report',
+        },
+        {
+          id: 'blocked_only',
+          label: 'Blocked Accounts Only',
+          source: 'all',
+          predicate: (u) => Boolean(u.blocked),
+          suggestedTitle: 'Blocked User Accounts Report',
+        },
+        {
+          id: 'duplicates_revoked',
+          label: 'Duplicates / Revoked Only',
+          source: 'all',
+          predicate: (u) =>
+            Boolean(u.freeChecksRevoked || u.duplicateSuspected || (u.sharedIpEmails && u.sharedIpEmails.length)),
+          suggestedTitle: 'Duplicate & Revoked Free Checks Audit',
+        },
+        { id: 'current_page', label: 'Current Page Only', source: 'currentPage' },
+        { id: 'all_records', label: 'All Accounts', source: 'all' },
+      ],
+      columns: [
+        {
+          key: 'user',
+          header: 'Name & Email',
+          weight: 2.2,
+          getValue: (u) => `${u.name} (${u.email})`,
+        },
+        {
+          key: 'status',
+          header: 'Type / Status',
+          weight: 1.6,
+          getValue: (u) =>
+            [
+              u.isGuest ? 'Guest' : 'Google',
+              u.blocked ? `BLOCKED: ${u.blockedReason || ''}` : 'Active',
+              u.freeChecksRevoked ? 'Free Revoked' : '',
+            ]
+              .filter(Boolean)
+              .join(' | '),
+        },
+        { key: 'freeRem', header: 'Free Rem.', weight: 0.75, getValue: (u) => u.freeChecksRemaining },
+        { key: 'paidRem', header: 'Paid Rem.', weight: 0.75, getValue: (u) => u.paidChecksRemaining },
+        { key: 'used', header: 'Used', weight: 0.65, getValue: (u) => u.totalChecksUsed },
+        { key: 'lastIp', header: 'Last IP', weight: 1.25, getValue: (u) => u.lastIp || '-' },
+        {
+          key: 'updated',
+          header: 'Last Active',
+          weight: 1.35,
+          getValue: (u) => new Date(u.updatedAt).toLocaleString(),
+        },
+      ],
+      buildSummaryMetrics: (rows) => [
+        { label: 'Exported Accounts', value: `${rows.length}`, accent: 'slate' },
+        { label: 'Active', value: `${rows.filter((r) => !r.blocked).length}`, accent: 'emerald' },
+        { label: 'Blocked', value: `${rows.filter((r) => r.blocked).length}`, accent: 'orange' },
+        {
+          label: 'Paid Credits Balance',
+          value: `${rows.reduce((s, r) => s + (r.paidChecksRemaining || 0), 0).toLocaleString()}`,
+          accent: 'sky',
+        },
+      ],
+    });
+  };
+
   const getCustomerBadge = (accountType: 'registered' | 'guest_paid' | 'anonymous') => {
     if (accountType === 'registered') {
       return {
@@ -1208,6 +1877,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   : 'Tax Station Pre-Live Test',
             },
             { id: 'apiKeys', label: `API Keys (${data?.overview.developerApiKeys?.length ?? 0})` },
+            { id: 'financials', label: 'Statements & Financials' },
             { id: 'orders', label: `Orders & Payments (${data?.overview.orders.length ?? 0})` },
             { id: 'users', label: `Accounts (${data?.overview.users.length ?? 0})` },
             { id: 'licenses', label: `Licenses (${data?.overview.licenses.length ?? 0})` },
@@ -1348,6 +2018,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={openServiceOrdersExportModal}
+                disabled={!allServiceOrders.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminServiceOrdersToExcel(filteredServiceOrders)}
                 disabled={!filteredServiceOrders.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -1358,7 +2038,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminServiceOrdersToPdf(filteredServiceOrders)}
+                onClick={() => void exportAdminServiceOrdersToPdf(filteredServiceOrders)}
                 disabled={!filteredServiceOrders.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -1472,6 +2152,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <div className="font-semibold text-slate-900 dark:text-white">
                             {order.customerName || 'Customer'}
                           </div>
+                          {order.customerPhone && (
+                            <div className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                              {order.customerPhone}
+                            </div>
+                          )}
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {order.customerEmail || order.visitorId.slice(0, 16)}
                           </div>
@@ -1506,17 +2191,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           KES {order.totalKes.toLocaleString()}
                         </td>
                         <td className="p-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                              order.source === 'invalid_pin_prompt'
-                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                                : order.source === 'post_verify'
-                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
-                            }`}
-                          >
-                            {sourceLabel}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                order.orderChannel === 'online' || order.status === 'online_submitted'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {order.orderChannel === 'online' || order.status === 'online_submitted'
+                                ? 'Online'
+                                : 'WhatsApp'}
+                            </span>
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                order.source === 'invalid_pin_prompt'
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                  : order.source === 'post_verify'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                              }`}
+                            >
+                              {sourceLabel}
+                            </span>
+                          </div>
                         </td>
                         <td
                           className="p-3 text-slate-700 dark:text-slate-300 max-w-[220px] truncate"
@@ -1642,6 +2340,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={openUserLogsExportModal}
+                disabled={!allUserLogs.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminUserLogsToExcel(filteredUserLogs)}
                 disabled={!filteredUserLogs.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -1652,7 +2360,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminUserLogsToPdf(filteredUserLogs)}
+                onClick={() => void exportAdminUserLogsToPdf(filteredUserLogs)}
                 disabled={!filteredUserLogs.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -1895,6 +2603,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={openVisitorsExportModal}
+                disabled={!(data?.overview.visitors?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminVisitorsToExcel(filteredVisitors)}
                 disabled={!filteredVisitors.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -1905,7 +2623,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminVisitorsToPdf(filteredVisitors)}
+                onClick={() => void exportAdminVisitorsToPdf(filteredVisitors)}
                 disabled={!filteredVisitors.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -2105,6 +2823,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={openSystemEventsExportModal}
+                disabled={!(data?.overview.systemEvents?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminSystemEventsToExcel(filteredSystemEvents)}
                 disabled={!filteredSystemEvents.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -2115,7 +2843,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminSystemEventsToPdf(filteredSystemEvents)}
+                onClick={() => void exportAdminSystemEventsToPdf(filteredSystemEvents)}
                 disabled={!filteredSystemEvents.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -2426,6 +3154,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {/* Statements & Financial Reports Tab */}
+      {subTab === 'financials' && (
+        <AdminFinancialReports
+          orders={data?.overview.orders ?? []}
+          serviceOrders={allServiceOrders}
+          onExportSuccess={(msg) => setActionBanner({ type: 'success', text: msg })}
+        />
+      )}
+
       {/* Orders & Payments Table */}
       {subTab === 'orders' && (
         <div className="space-y-3">
@@ -2468,6 +3205,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => openOrdersExportModal('paid_only')}
+                disabled={!(data?.overview.orders?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                title="Open export modal pre-filtered to completed/paid payments only"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Export Paid Only</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openOrdersExportModal('table')}
+                disabled={!(data?.overview.orders?.length)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminOrdersToExcel(filteredOrders)}
                 disabled={!filteredOrders.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -2478,7 +3236,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminOrdersToPdf(filteredOrders)}
+                onClick={() => void exportAdminOrdersToPdf(filteredOrders)}
                 disabled={!filteredOrders.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -2672,6 +3430,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={openUsersExportModal}
+                disabled={!allUsers.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#F6821F]" />
+                <span>Custom Export</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => exportAdminUsersToExcel(filteredUsers)}
                 disabled={!filteredUsers.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
@@ -2682,7 +3450,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
-                onClick={() => exportAdminUsersToPdf(filteredUsers)}
+                onClick={() => void exportAdminUsersToPdf(filteredUsers)}
                 disabled={!filteredUsers.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F6821F] hover:bg-[#E86C10] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
               >
@@ -3414,6 +4182,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      <AdminExportModal
+        config={exportModalConfig}
+        onClose={() => setExportModalConfig(null)}
+        onExportSuccess={({ format, count, title }) => {
+          onNotify?.({
+            type: 'success',
+            title: `${format.toUpperCase()} Export Downloaded`,
+            badge: `${count} rows`,
+            message: title,
+          });
+        }}
+      />
     </div>
   );
 };

@@ -7,6 +7,10 @@ import {
   ExternalLink,
   MessageCircle,
   RotateCcw,
+  Send,
+  Phone,
+  FileCheck2,
+  AlertCircle,
 } from 'lucide-react';
 import {
   MWASH_KRA_SERVICES,
@@ -27,7 +31,21 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showAllOptions, setShowAllOptions] = useState<boolean>(false);
+  const [customerPhone, setCustomerPhone] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kra_checker_last_mpesa_phone') || '';
+    } catch {
+      return '';
+    }
+  });
   const [orderNote, setOrderNote] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<{
+    orderId: string;
+    totalKes: number;
+    phone: string;
+  } | null>(null);
 
   const quickServices = useMemo(
     () => MWASH_KRA_SERVICES.filter((svc) => svc.quickAfterVerify),
@@ -52,6 +70,8 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
   );
 
   const toggleService = (id: string) => {
+    setErrorMsg(null);
+    setConfirmedOrder(null);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -62,7 +82,63 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
     [selectedServices, context, orderNote]
   );
 
-  const handleTrackOrder = () => {
+  const handleSubmitOnlineOrder = async () => {
+    setErrorMsg(null);
+    setConfirmedOrder(null);
+
+    if (selectedServices.length === 0) {
+      setErrorMsg('Select at least one KRA service above before submitting.');
+      return;
+    }
+
+    const cleanPhone = customerPhone.trim();
+    if (cleanPhone.replace(/\D/g, '').length < 9) {
+      setErrorMsg('Enter your phone number (e.g. 0712 345 678) to submit your online order.');
+      return;
+    }
+
+    try {
+      localStorage.setItem('kra_checker_last_mpesa_phone', cleanPhone);
+    } catch {
+      // ignore
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await recordKraServiceOrder({
+        services: selectedServices.map((svc) => ({
+          id: svc.id,
+          title: svc.title,
+          shortLabel: svc.shortLabel,
+          priceAmount: svc.priceAmount,
+        })),
+        source: 'post_verify',
+        orderChannel: 'online',
+        customerPhone: cleanPhone,
+        pin: context.pin,
+        taxpayerName: context.taxpayerName,
+        idNumber: context.idNumber,
+        note: orderNote.trim() || undefined,
+      });
+
+      if (!res.ok) {
+        setErrorMsg(res.message || 'Unable to submit online order.');
+        return;
+      }
+
+      setConfirmedOrder({
+        orderId: res.orderId || `ORD-${Date.now()}`,
+        totalKes: totalAmount,
+        phone: cleanPhone,
+      });
+      setSelectedIds([]);
+      setOrderNote('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleTrackWhatsApp = () => {
     void recordKraServiceOrder({
       services: selectedServices.map((svc) => ({
         id: svc.id,
@@ -71,6 +147,8 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
         priceAmount: svc.priceAmount,
       })),
       source: 'post_verify',
+      orderChannel: 'whatsapp',
+      customerPhone: customerPhone.trim() || undefined,
       pin: context.pin,
       taxpayerName: context.taxpayerName,
       idNumber: context.idNumber,
@@ -79,8 +157,8 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
   };
 
   const notePlaceholder = selectedIds.includes('kra-email-change')
-    ? 'Optional note: enter new email address, phone number, or return year...'
-    : 'Optional note: return year, new phone/email, or special instructions...';
+    ? 'Optional note: enter new email address, or return year...'
+    : 'Optional note: return year or special instructions...';
 
   return (
     <div
@@ -94,13 +172,13 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
           </div>
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#C75E0B] dark:text-orange-400">
-              Next Step · Instant KRA e-Services
+              Next Step · Direct Online KRA e-Services
             </div>
             <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-              Order KRA Services for {context.pin}
+              Order KRA Services Online for {context.pin}
             </h4>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-              Need an Email Change, Certificate Reprint, Nil Returns, P9 Returns, or TCC? Tap any service below to forward your verified PIN &amp; order on WhatsApp.
+              Need an Email Change, Certificate Reprint, Nil Returns, P9 Returns, or TCC? Select services below and place your order directly online.
             </p>
           </div>
         </div>
@@ -152,17 +230,52 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
         })}
       </div>
 
-      {/* Order Note + Forward via WhatsApp Action Row */}
+      {errorMsg && (
+        <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {confirmedOrder && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileCheck2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              <strong>Online Order Confirmed!</strong> Ref: <strong className="font-mono">{confirmedOrder.orderId}</strong> ({confirmedOrder.phone})
+            </span>
+          </div>
+          <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+            KES {confirmedOrder.totalKes.toLocaleString()}
+          </span>
+        </div>
+      )}
+
+      {/* Phone + Order Note + Submit Online Order */}
       <div className="space-y-2.5 pt-1">
         {selectedServices.length > 0 && (
-          <input
-            type="text"
-            value={orderNote}
-            onChange={(e) => setOrderNote(e.target.value)}
-            placeholder={notePlaceholder}
-            aria-label="Additional KRA service order notes"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="relative">
+              <Phone className="w-3.5 h-3.5 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="tel"
+                inputMode="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="Your Phone Number (e.g. 0712 345 678)"
+                aria-label="Phone number for online KRA service order"
+                className="w-full pl-8 pr-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
+              />
+            </div>
+            <input
+              type="text"
+              value={orderNote}
+              onChange={(e) => setOrderNote(e.target.value)}
+              placeholder={notePlaceholder}
+              aria-label="Additional KRA service order notes"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F6821F]"
+            />
+          </div>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
@@ -180,7 +293,7 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
               </span>
             ) : (
               <span>
-                PIN <strong className="font-mono text-slate-900 dark:text-white">{context.pin}</strong> ready to forward
+                PIN <strong className="font-mono text-slate-900 dark:text-white">{context.pin}</strong> ready for online ordering
               </span>
             )}
           </div>
@@ -192,6 +305,7 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
                 onClick={() => {
                   setSelectedIds([]);
                   setOrderNote('');
+                  setErrorMsg(null);
                 }}
                 className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -206,25 +320,38 @@ export const PostVerifyKraServices: React.FC<PostVerifyKraServicesProps> = ({
                 onClick={() => onOpenAllServices(context)}
                 className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                <span>Open Services Portal</span>
+                <span>All KRA Services</span>
                 <ExternalLink className="w-3.5 h-3.5 text-[#F6821F]" />
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={submitting}
+              id="post-verify-online-order-btn"
+              onClick={() => void handleSubmitOnlineOrder()}
+              className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F6821F] hover:bg-[#E86C10] disabled:opacity-50 text-white font-extrabold text-xs shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Send className="w-4 h-4 shrink-0" />
+              <span>
+                {submitting
+                  ? 'Submitting...'
+                  : selectedServices.length > 0
+                  ? `Order Online (${selectedServices.length} · KES ${totalAmount.toLocaleString()})`
+                  : 'Select Service to Order Online'}
+              </span>
+            </button>
 
             <a
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
               id="post-verify-whatsapp-order-btn"
-              onClick={handleTrackOrder}
-              className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-extrabold text-xs shadow-sm transition-colors whitespace-nowrap"
+              onClick={handleTrackWhatsApp}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#25D366]/10 hover:bg-[#25D366]/20 text-emerald-700 dark:text-emerald-400 border border-[#25D366]/35 font-bold text-xs transition-colors whitespace-nowrap"
             >
               <MessageCircle className="w-4 h-4 fill-current shrink-0" />
-              <span>
-                {selectedServices.length > 0
-                  ? `Forward PIN & Order (${selectedServices.length}) on WhatsApp`
-                  : 'Forward PIN & Request Help on WhatsApp'}
-              </span>
+              <span>WhatsApp</span>
             </a>
           </div>
         </div>

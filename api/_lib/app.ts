@@ -1225,12 +1225,14 @@ const handleAuthCallback: express.RequestHandler = async (req, res) => {
 
     await ensureStoreHydrated(true);
 
+    const clientIp = extractClientIp(req);
     const email = profile.email || `${profile.sub.replace(/[^a-zA-Z0-9]/g, '_')}@user.local`;
     const user = upsertLoginUser({
       sub: profile.sub,
       email,
       name: profile.name || profile.nickname || email.split('@')[0],
       picture: profile.picture,
+      ip: clientIp,
     });
 
     if (user.blocked) {
@@ -1980,19 +1982,40 @@ app.post('/api/services/order', async (req, res) => {
     typeof req.body?.taxpayerName === 'string' ? req.body.taxpayerName.trim().slice(0, 140) : '';
   const cleanIdNumber =
     typeof req.body?.idNumber === 'string' ? req.body.idNumber.trim().slice(0, 32) : '';
+  const cleanCustomerName =
+    typeof req.body?.customerName === 'string' ? req.body.customerName.trim().slice(0, 140) : '';
+  const cleanCustomerEmail =
+    typeof req.body?.customerEmail === 'string' ? req.body.customerEmail.trim().slice(0, 160) : '';
+  const cleanCustomerPhone =
+    typeof req.body?.customerPhone === 'string' ? req.body.customerPhone.trim().slice(0, 32) : '';
   const cleanNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
+  const rawOrderChannel = String(req.body?.orderChannel || '').trim().toLowerCase();
+  const orderChannel: 'online' | 'whatsapp' = rawOrderChannel === 'whatsapp' ? 'whatsapp' : 'online';
 
   if (cleanServices.length === 0 && !cleanPin && !cleanIdNumber && !cleanNote) {
     return res.status(400).json({
       error: 'EMPTY_ORDER',
-      message: 'Please select a service or enter your details before forwarding.',
+      message: 'Please select a service or enter your details before placing your order.',
     });
+  }
+
+  if (orderChannel === 'online') {
+    const phoneDigits = cleanCustomerPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 9 && !cleanCustomerEmail && !user?.email) {
+      return res.status(400).json({
+        error: 'PHONE_REQUIRED',
+        message: 'Please enter a valid phone number so we can process your online KRA service order.',
+      });
+    }
   }
 
   const totalKes = cleanServices.reduce((sum, s) => sum + s.priceAmount, 0);
   const { order } = recordServiceOrder({
     visitorId,
     user,
+    customerName: cleanCustomerName || undefined,
+    customerEmail: cleanCustomerEmail || undefined,
+    customerPhone: cleanCustomerPhone || undefined,
     pin: cleanPin || undefined,
     taxpayerName: cleanTaxpayerName || undefined,
     idNumber: cleanIdNumber || undefined,
@@ -2000,6 +2023,7 @@ app.post('/api/services/order', async (req, res) => {
     totalKes,
     note: cleanNote || undefined,
     source,
+    orderChannel,
     ip,
     deviceType: ua.deviceType,
   });
@@ -2012,13 +2036,13 @@ app.post('/api/services/order', async (req, res) => {
   trackCustomerFromRequest(req, {
     user,
     action: 'service_order',
-    input: order.pin || order.idNumber || undefined,
-    status: `KES ${order.totalKes}`,
+    input: order.pin || order.idNumber || order.customerPhone || undefined,
+    status: `${orderChannel === 'online' ? 'ONLINE' : 'WHATSAPP'} · KES ${order.totalKes}`,
     detail: `${summaryNames} [${order.source}]`,
   });
 
   await flushPersistence();
-  return res.json({ ok: true, orderId: order.id });
+  return res.json({ ok: true, orderId: order.id, order });
 });
 
 app.delete('/api/admin/service-orders/:id', async (req, res) => {
@@ -2091,11 +2115,20 @@ async function verifyPaystackReference(reference: string, sessionUserSub?: strin
 
   const txData = json.data;
   if (txData.status !== 'success') {
-    markTransactionFailed(reference, txData.status);
+    const rawStatus = String(txData.status || '').toLowerCase();
+    const isTerminalFailure = rawStatus === 'failed' || rawStatus === 'abandoned' || rawStatus === 'reversed';
+    if (isTerminalFailure) {
+      markTransactionFailed(reference, txData.status);
+    }
     return {
       paid: false,
+      pending: !isTerminalFailure,
       paystackStatus: txData.status,
-      gatewayResponse: txData.gateway_response || `Payment status: ${txData.status}`,
+      gatewayResponse:
+        txData.gateway_response ||
+        (isTerminalFailure
+          ? `Payment was ${rawStatus}. Please try again.`
+          : `Waiting for M-Pesa confirmation (${txData.status || 'pending'})...`),
     };
   }
 
@@ -2106,6 +2139,7 @@ async function verifyPaystackReference(reference: string, sessionUserSub?: strin
 
   const bulkTierId = existingTx?.bulkTierId || metadata.bulkTierId;
   const bulkTier = purchaseType === 'bulk_tier' ? getBulkTierById(bulkTierId) : null;
+  const metaPack = purchaseType === 'checks' ? getSingleCheckPackById(metadata.packId) : null;
 
   const checksCount =
     purchaseType === 'site_license' || purchaseType === 'api_key'
@@ -2116,6 +2150,8 @@ async function verifyPaystackReference(reference: string, sessionUserSub?: strin
       ? Number(metadata.checksCount)
       : bulkTier
       ? bulkTier.checksGranted
+      : metaPack
+      ? metaPack.checks
       : MIN_PAYSTACK_CHECKS;
 
   const expectedAmountKes =
@@ -2127,6 +2163,8 @@ async function verifyPaystackReference(reference: string, sessionUserSub?: strin
       ? API_KEY_ANNUAL_PRICE_KES
       : bulkTier
       ? bulkTier.amountKes
+      : metaPack
+      ? metaPack.amountKes
       : resolveSingleCheckPackAmountKes(checksCount);
 
   if (txData.currency && txData.currency !== 'KES') {
@@ -2326,6 +2364,247 @@ app.post('/api/payments/paystack/initialize', async (req, res) => {
     return res.status(500).json({
       error: 'PAYSTACK_ERROR',
       message: err.message || 'Error communicating with Paystack gateway.',
+    });
+  }
+});
+
+function normalizeKenyanMpesaPhone(rawPhone: string): { e164: string; digits: string } | null {
+  const cleaned = String(rawPhone || '').replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+  let normalized = cleaned;
+  if (normalized.startsWith('+')) {
+    normalized = normalized.slice(1);
+  }
+  if (/^0[17]\d{8}$/.test(normalized)) {
+    normalized = `254${normalized.slice(1)}`;
+  } else if (/^[17]\d{8}$/.test(normalized)) {
+    normalized = `254${normalized}`;
+  }
+  if (!/^254[17]\d{8}$/.test(normalized)) {
+    return null;
+  }
+  return {
+    e164: `+${normalized}`,
+    digits: normalized,
+  };
+}
+
+// Direct M-Pesa STK Push via Paystack Charge API (phone number only — no Paystack modal/redirect)
+app.post('/api/payments/paystack/stk-push', async (req, res) => {
+  await ensureStoreHydrated();
+  const paystack = getPaystackConfig();
+  if (!paystack.configured) {
+    return res.status(503).json({
+      error: 'PAYSTACK_NOT_CONFIGURED',
+      message:
+        'Paystack secret key (PAYSTACK_SECRET_KEY) is not configured in server environment variables.',
+    });
+  }
+
+  const parsedPhone = normalizeKenyanMpesaPhone(req.body?.phoneNumber || req.body?.phone || '');
+  if (!parsedPhone) {
+    return res.status(400).json({
+      error: 'INVALID_MPESA_PHONE',
+      message: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678 or 0112345678).',
+    });
+  }
+
+  const session = extractSessionFromRequest(req);
+  let user = session ? hydrateUserFromSession(session) : null;
+  if (user?.blocked) {
+    sendBlockedUserResponse(req, res, user, true);
+    return;
+  }
+
+  if (!user) {
+    const rawOptionalEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const guestEmail =
+      rawOptionalEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawOptionalEmail)
+        ? rawOptionalEmail
+        : `mpesa.${parsedPhone.digits}@guest.krapinchecker.com`;
+    const existingByEmail = findCanonicalLoginUser(undefined, guestEmail);
+    if (existingByEmail?.blocked) {
+      sendBlockedUserResponse(req, res, existingByEmail, false);
+      return;
+    }
+    const guestSub = `guest:mpesa:${parsedPhone.digits}`;
+    user = ensureGuestUser(guestSub, guestEmail);
+  }
+
+  const requestedTier = getBulkTierById(req.body?.bulkTierId);
+  const requestedPack = getSingleCheckPackById(req.body?.packId);
+  let purchaseType: 'checks' | 'bulk_tier' = 'checks';
+  let checksCount = MIN_PAYSTACK_CHECKS;
+  let amountKes = MIN_PAYSTACK_AMOUNT_KES;
+  let productLabel = '';
+
+  if (requestedTier) {
+    purchaseType = 'bulk_tier';
+    checksCount = requestedTier.checksGranted;
+    amountKes = requestedTier.amountKes;
+    productLabel = `KRA PIN Checker Bulk (${requestedTier.label})`;
+  } else if (requestedPack) {
+    purchaseType = 'checks';
+    checksCount = requestedPack.checks;
+    amountKes = requestedPack.amountKes;
+    productLabel = `KRA PIN Checker — ${requestedPack.checks} Checks (${requestedPack.label})`;
+  } else {
+    const rawRequested = req.body?.checksCount;
+    const requestedChecks =
+      rawRequested === undefined || rawRequested === null || rawRequested === ''
+        ? MIN_PAYSTACK_CHECKS
+        : parseInt(String(rawRequested), 10);
+
+    if (!Number.isFinite(requestedChecks) || requestedChecks < MIN_PAYSTACK_CHECKS) {
+      return res.status(400).json({
+        error: 'MINIMUM_PAYMENT_REQUIRED',
+        message: `Minimum payment is KSh ${MIN_PAYSTACK_AMOUNT_KES} for ${MIN_PAYSTACK_CHECKS} checks.`,
+      });
+    }
+
+    checksCount = Math.min(1000, requestedChecks);
+    amountKes = resolveSingleCheckPackAmountKes(checksCount);
+    productLabel = `KRA PIN Checker — ${checksCount} Check(s)`;
+  }
+
+  const amountSubunits = amountKes * 100;
+  const reference = `KPCSTK-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+  try {
+    const chargeRes = await fetch('https://api.paystack.co/charge', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${paystack.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: user.email,
+        amount: amountSubunits,
+        currency: 'KES',
+        reference,
+        mobile_money: {
+          phone: parsedPhone.e164,
+          provider: 'mpesa',
+        },
+        metadata: {
+          purchaseType,
+          bulkTierId: requestedTier?.id,
+          packId: requestedPack?.id,
+          userSub: user.sub,
+          userName: user.name,
+          isGuest: Boolean(user.isGuest),
+          checksCount,
+          phone: parsedPhone.e164,
+          userSnapshot: issueUserSessionToken(user),
+          product: productLabel,
+        },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    const chargeJson: any = await chargeRes.json().catch(() => ({}));
+    if (!chargeRes.ok || !chargeJson.status || !chargeJson.data) {
+      return res.status(chargeRes.status >= 400 && chargeRes.status < 500 ? 400 : 502).json({
+        error: 'STK_PUSH_FAILED',
+        message:
+          chargeJson.message ||
+          chargeJson.data?.message ||
+          'Unable to send M-Pesa STK prompt. Please check your phone number and try again.',
+      });
+    }
+
+    const chargeData = chargeJson.data;
+    createPendingTransaction({
+      reference,
+      userSub: user.sub,
+      email: user.email,
+      purchaseType,
+      bulkTierId: requestedTier?.id,
+      checksCount,
+      amountKes,
+      channel: 'mpesa_stk',
+    });
+
+    trackCustomerFromRequest(req, {
+      user,
+      action: 'payment',
+      input: reference,
+      status: 'STK_SENT',
+      detail: `Sent M-Pesa STK Push to ${parsedPhone.e164} (KSh ${amountKes} · ${checksCount} checks)`,
+    });
+
+    if (chargeData.status === 'success') {
+      const verified = markTransactionVerified(reference, {
+        userSub: user.sub,
+        email: user.email,
+        purchaseType,
+        bulkTierId: requestedTier?.id,
+        amountKes,
+        checksCount,
+        paystackStatus: 'success',
+        channel: chargeData.channel || 'mobile_money',
+      });
+      const issuedToken = verified.user ? issueUserSessionToken(verified.user) : undefined;
+      if (issuedToken) setSessionCookie(res, issuedToken, req);
+      if (!verified.alreadyProcessed) {
+        recordAdminNotification({
+          type: 'payment',
+          title: 'M-Pesa STK Payment Confirmed',
+          message: `${parsedPhone.e164} (${user.email}) paid KSh ${amountKes}`,
+          actorName: user.name,
+          actorEmail: user.email,
+          actorSub: user.sub,
+          input: reference,
+          status: 'SUCCESS',
+        });
+      }
+      await flushPersistence();
+      return res.json({
+        ok: true,
+        paid: true,
+        reference,
+        status: 'success',
+        displayText: 'M-Pesa payment received!',
+        amountKes,
+        checksCount,
+        phone: parsedPhone.e164,
+        _sessionToken: issuedToken,
+        user: verified.user
+          ? {
+              sub: verified.user.sub,
+              email: verified.user.email,
+              name: verified.user.name,
+              picture: verified.user.picture,
+              isGuest: Boolean(verified.user.isGuest),
+              isAdmin: isAdminEmail(verified.user.email),
+            }
+          : null,
+        credits: verified.user ? getUserCreditsSummary(verified.user) : null,
+      });
+    }
+
+    await flushPersistence();
+
+    return res.json({
+      ok: true,
+      paid: false,
+      reference,
+      status: chargeData.status || 'pay_offline',
+      displayText:
+        chargeData.display_text ||
+        `STK prompt sent to ${parsedPhone.e164}. Enter your M-Pesa PIN on your phone to complete payment.`,
+      amountKes,
+      checksCount,
+      purchaseType,
+      bulkTierId: requestedTier?.id,
+      phone: parsedPhone.e164,
+      isGuest: Boolean(user.isGuest),
+    });
+  } catch (err: any) {
+    console.error('[Paystack STK Push Error]', err);
+    return res.status(500).json({
+      error: 'STK_PUSH_ERROR',
+      message: err.message || 'Error sending M-Pesa STK prompt.',
     });
   }
 });
@@ -2696,8 +2975,18 @@ app.post('/api/payments/paystack/verify', async (req, res) => {
   try {
     const verification = await verifyPaystackReference(cleanRef, session?.sub);
     if (!verification.paid) {
+      const allowPending = Boolean(req.body?.allowPending);
+      if (allowPending && verification.pending) {
+        return res.status(200).json({
+          ok: false,
+          pending: true,
+          status: verification.paystackStatus,
+          message: verification.gatewayResponse || 'Waiting for M-Pesa confirmation...',
+        });
+      }
       return res.status(402).json({
         ok: false,
+        pending: Boolean(verification.pending),
         status: verification.paystackStatus,
         message: verification.gatewayResponse || 'Payment has not succeeded yet.',
       });

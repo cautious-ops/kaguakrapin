@@ -568,7 +568,7 @@ export const BulkProcessor: React.FC<BulkProcessorProps> = ({
 
   const handleExportPdf = () => {
     if (results.length === 0) return;
-    exportBulkToPdf(results);
+    void exportBulkToPdf(results);
   };
 
   const handleCopyAllPins = () => {
