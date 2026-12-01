@@ -1,14 +1,56 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const APP_BUILD_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function deploymentVersionPlugin(buildId: string): Plugin {
+  const payload = JSON.stringify(
+    {
+      buildId,
+      builtAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+
+  return {
+    name: 'kra-deployment-version',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const cleanUrl = (req.url || '').split('?')[0];
+        if (cleanUrl === '/version.json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+          res.end(payload);
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: payload,
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      deploymentVersionPlugin(APP_BUILD_ID),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [],
@@ -50,8 +92,11 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,woff2}'],
-          globIgnores: ['**/server.cjs*'],
+          // Keep HTML documents Network-First via runtimeCaching rather than precache
+          // so every page load always receives the newest deployment immediately.
+          globPatterns: ['**/*.{js,css,ico,png,jpg,jpeg,woff2}'],
+          globIgnores: ['**/server.cjs*', '**/version.json'],
+          navigateFallback: null,
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/auth\//,
@@ -59,8 +104,30 @@ export default defineConfig(() => {
             /^\/sitemap\.xml$/,
             /^\/robots\.txt$/,
             /^\/ads\.txt$/,
+            /^\/version\.json$/,
+            /^\/sw\.js$/,
+            /^\/sw-notifications\.js$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/(api|auth|payment)\//i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'kra-html-shell',
+                networkTimeoutSeconds: 3,
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
