@@ -26,7 +26,7 @@
       ]
     },
     {
-      "source": "/((?!assets/|api/|auth/|payment/|sitemap\\.xml$|robots\\.txt$|ads\\.txt$|.*\\.(?:png|jpg|jpeg|webp|svg|ico|woff2|js|css|json)$).*)",
+      "source": "/((?!assets/|api/|auth/|payment/|assets$|api$|auth$|payment$)[^.]+)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate, max-age=0" },
         { "key": "CDN-Cache-Control", "value": "no-store" },
