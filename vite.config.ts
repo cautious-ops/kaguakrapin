@@ -18,12 +18,28 @@ function deploymentVersionPlugin(buildId: string): Plugin {
 
   return {
     name: 'kra-deployment-version',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (html.includes('__APP_BUILD_ID__')) {
+          return html.replace(/__APP_BUILD_ID__/g, buildId);
+        }
+        if (/<meta\s+name=["']kra-build-id["']/i.test(html)) {
+          return html;
+        }
+        return html.replace(
+          /<meta\s+name=["']viewport["']/i,
+          `<meta name="kra-build-id" content="${buildId}" />\n    $&`
+        );
+      },
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const cleanUrl = (req.url || '').split('?')[0];
         if (cleanUrl === '/version.json') {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+          res.setHeader('CDN-Cache-Control', 'no-store');
           res.setHeader('Pragma', 'no-cache');
           res.setHeader('Expires', '0');
           res.end(payload);
@@ -52,7 +68,11 @@ export default defineConfig(() => {
       tailwindcss(),
       deploymentVersionPlugin(APP_BUILD_ID),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: [],
         manifest: {
           id: '/',
@@ -87,76 +107,9 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          importScripts: ['/sw-notifications.js'],
-          skipWaiting: true,
-          clientsClaim: true,
-          cleanupOutdatedCaches: true,
-          // Keep HTML documents Network-First via runtimeCaching rather than precache
-          // so every page load always receives the newest deployment immediately.
-          globPatterns: ['**/*.{js,css,ico,png,jpg,jpeg,woff2}'],
+        injectManifest: {
+          globPatterns: ['**/*.{js,css,html}'],
           globIgnores: ['**/server.cjs*', '**/version.json'],
-          navigateFallback: null,
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/auth\//,
-            /^\/payment\//,
-            /^\/sitemap\.xml$/,
-            /^\/robots\.txt$/,
-            /^\/ads\.txt$/,
-            /^\/version\.json$/,
-            /^\/sw\.js$/,
-            /^\/sw-notifications\.js$/,
-          ],
-          runtimeCaching: [
-            {
-              urlPattern: /\/version\.json/i,
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /\/(api|auth|payment)\//i,
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: ({ request }) => request.mode === 'navigate',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'kra-html-shell',
-                networkTimeoutSeconds: 3,
-                cacheableResponse: {
-                  statuses: [200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: false,

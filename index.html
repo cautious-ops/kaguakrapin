@@ -2,10 +2,90 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="kra-build-id" content="__APP_BUILD_ID__" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
+    <script>
+      (function () {
+        try {
+          if (window.location.search && window.location.search.indexOf('_v=') !== -1) {
+            var cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('_v');
+            window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+          }
+
+          var meta = document.querySelector('meta[name="kra-build-id"]');
+          var currentBuildId = meta ? (meta.getAttribute('content') || '').trim() : '';
+
+          var checkAndBustCache = function () {
+            if (!currentBuildId || currentBuildId.indexOf('__APP_BUILD_ID__') !== -1) return;
+            fetch('/version.json?t=' + Date.now(), {
+              method: 'GET',
+              cache: 'no-store',
+              headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' },
+            })
+              .then(function (res) {
+                if (!res.ok) return null;
+                var ct = res.headers.get('content-type') || '';
+                if (ct.indexOf('application/json') === -1) return null;
+                return res.json();
+              })
+              .then(function (data) {
+                var remoteId = data && typeof data.buildId === 'string' ? data.buildId.trim() : '';
+                if (!remoteId || remoteId === currentBuildId) return;
+
+                var lastId = '';
+                var lastAt = 0;
+                try {
+                  lastId = sessionStorage.getItem('kra_html_bust_id') || '';
+                  lastAt = Number(sessionStorage.getItem('kra_html_bust_at') || '0');
+                } catch (e) {}
+                if (lastId === remoteId && Date.now() - lastAt < 60000) return;
+
+                try {
+                  sessionStorage.setItem('kra_html_bust_id', remoteId);
+                  sessionStorage.setItem('kra_html_bust_at', String(Date.now()));
+                } catch (e) {}
+
+                var tasks = [];
+                if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+                  tasks.push(
+                    navigator.serviceWorker
+                      .getRegistrations()
+                      .then(function (regs) {
+                        return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+                      })
+                      .catch(function () {})
+                  );
+                }
+                if ('caches' in window && caches.keys) {
+                  tasks.push(
+                    caches
+                      .keys()
+                      .then(function (keys) {
+                        return Promise.all(keys.map(function (k) { return caches.delete(k).catch(function () {}); }));
+                      })
+                      .catch(function () {})
+                  );
+                }
+                Promise.all(tasks).finally(function () {
+                  var nextUrl = new URL(window.location.href);
+                  nextUrl.searchParams.set('_v', remoteId);
+                  window.location.replace(nextUrl.toString());
+                });
+              })
+              .catch(function () {});
+          };
+
+          checkAndBustCache();
+          window.addEventListener('pageshow', function (event) {
+            if (event && event.persisted) checkAndBustCache();
+          });
+        } catch (e) {}
+      })();
+    </script>
     <title>KRA PIN Checker – Instant ID to PIN &amp; iTax Verify</title>
     <meta
       name="description"
