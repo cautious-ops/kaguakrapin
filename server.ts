@@ -9,6 +9,13 @@ const PORT = Number(process.env.PORT) || 3000;
 async function startServer() {
   const httpServer = http.createServer(app);
 
+  app.use((req, res, next) => {
+    if (req.path === '/embed' || req.path.startsWith('/embed/')) {
+      res.setHeader('Content-Security-Policy', 'frame-ancestors *');
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {
@@ -40,7 +47,10 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path === '/embed' || req.path.startsWith('/embed/')) {
+        res.setHeader('Content-Security-Policy', 'frame-ancestors *');
+      }
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
       res.setHeader('CDN-Cache-Control', 'no-store');
       res.setHeader('Surrogate-Control', 'no-store');
